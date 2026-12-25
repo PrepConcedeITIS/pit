@@ -1,0 +1,904 @@
+//! Tauri commands: the only bridge between the webview and the Rust core.
+//!
+//! Rules (see PLAN.md §4):
+//! - The webview never talks to the server directly; every request goes
+//!   through these commands and the typed `ApiClient`.
+//! - Tokens never leave Rust: commands return data, never credentials.
+//! - JS arguments are camelCase; struct arguments use
+//!   `#[serde(rename_all = "camelCase")]`.
+//! - Errors are `AppError` (`{code, message, status}`), which the frontend
+//!   maps to localized text.
+
+use std::sync::Arc;
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::api::{
+    AppError, ArtistsReply, AlbumsReply, FavoriteRecommendations, FavoriteReply,
+    FavoriteToggleRequest, FavoritesReply, Health, JobReply, LaterReply, LibraryPage, MixTracks,
+    MixesReply, OkReply, PlaybackStateReply, Playlist, PlaylistAddReply, PlaylistsReply,
+    PlayRequest, RadioRequest, SimilarArtistsReply, Track,
+};
+use crate::control::ControlStatus;
+use crate::settings::Settings;
+use crate::state::{AboutInfo, AppStatus, AppState, ConnectArgs, ConnectReply, PlayerState};
+
+type CmdResult<T> = Result<T, AppError>;
+
+/// Pagination guards: the server accepts any limit, the UI caps at 2000.
+fn clamp_page(offset: Option<i64>, limit: Option<i64>) -> (i64, i64) {
+    let offset = offset.unwrap_or(0).max(0);
+    let limit = limit.unwrap_or(200).clamp(1, 2000);
+    (offset, limit)
+}
+
+fn clean_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Argument structs (camelCase over the wire)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub seed: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub fav_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagedQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub seed: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumsQuery {
+    #[serde(default)]
+    pub artist: Option<String>,
+    /// "collections" — the artist-page collections shelf (albums the artist
+    /// appears on without owning them); anything else lists the artist's own
+    /// albums.
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub seed: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayListArgs {
+    #[serde(default)]
+    pub track_ids: Vec<i64>,
+    #[serde(default)]
+    pub start_index: Option<i64>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioArgs {
+    #[serde(default)]
+    pub seed_track_id: Option<i64>,
+    #[serde(default)]
+    pub seed_artist: Option<String>,
+    #[serde(default)]
+    pub seed_album: Option<String>,
+    #[serde(default)]
+    pub station: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueAddArgs {
+    #[serde(default)]
+    pub track_ids: Option<Vec<i64>>,
+    #[serde(default)]
+    pub track_id: Option<i64>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub position: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteToggleArgs {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub track_id: Option<i64>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Connection & status
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn app_status(state: State<'_, Arc<AppState>>) -> AppStatus {
+    state.status()
+}
+
+#[tauri::command]
+pub async fn app_connect(
+    state: State<'_, Arc<AppState>>,
+    args: ConnectArgs,
+) -> CmdResult<ConnectReply> {
+    state.connect(args).await
+}
+
+#[tauri::command]
+pub async fn app_disconnect(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state.disconnect().await
+}
+
+#[tauri::command]
+pub async fn app_health(state: State<'_, Arc<AppState>>) -> CmdResult<Health> {
+    state.current_health().await
+}
+
+#[tauri::command]
+pub async fn app_probe_server(
+    state: State<'_, Arc<AppState>>,
+    server_url: String,
+) -> CmdResult<Health> {
+    state.probe_server(&server_url).await
+}
+
+// ---------------------------------------------------------------------------
+// Settings & about
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn settings_get(state: State<'_, Arc<AppState>>) -> Settings {
+    state.settings_snapshot()
+}
+
+#[tauri::command]
+pub async fn settings_update(
+    state: State<'_, Arc<AppState>>,
+    settings: Settings,
+) -> CmdResult<Settings> {
+    state.update_settings(settings).await
+}
+
+/// Live state of the localhost control endpoint (for the Settings screen):
+/// the configured port/enabled flag plus whether it is actually listening.
+#[tauri::command]
+pub fn control_status(state: State<'_, Arc<AppState>>) -> ControlStatus {
+    let settings = state.settings_snapshot();
+    let runtime = state.control_runtime_snapshot();
+    ControlStatus {
+        enabled: settings.control_enabled,
+        port: settings.control_port,
+        running: runtime.running,
+        error: runtime.error,
+    }
+}
+
+#[tauri::command]
+pub fn about_get(state: State<'_, Arc<AppState>>) -> AboutInfo {
+    state.about()
+}
+
+// ---------------------------------------------------------------------------
+// Library browsing
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn library_query(
+    state: State<'_, Arc<AppState>>,
+    query: LibraryQuery,
+) -> CmdResult<LibraryPage> {
+    let api = state.api_required()?;
+    let (offset, limit) = clamp_page(query.offset, query.limit);
+    api.library(
+        query.q.as_deref().unwrap_or(""),
+        query.sort.as_deref().unwrap_or(""),
+        query.seed,
+        offset,
+        limit,
+        query.artist.as_deref(),
+        query.album.as_deref(),
+        query.fav_only.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn artists_query(
+    state: State<'_, Arc<AppState>>,
+    query: PagedQuery,
+) -> CmdResult<ArtistsReply> {
+    let api = state.api_required()?;
+    let (offset, limit) = clamp_page(query.offset, query.limit);
+    api.artists(
+        query.q.as_deref().unwrap_or(""),
+        query.sort.as_deref().unwrap_or(""),
+        query.seed,
+        offset,
+        limit,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn albums_query(
+    state: State<'_, Arc<AppState>>,
+    query: AlbumsQuery,
+) -> CmdResult<AlbumsReply> {
+    let api = state.api_required()?;
+    let (offset, limit) = clamp_page(query.offset, query.limit);
+    api.albums(
+        query.artist.as_deref(),
+        query.kind.as_deref().unwrap_or(""),
+        query.q.as_deref().unwrap_or(""),
+        query.sort.as_deref().unwrap_or(""),
+        query.seed,
+        offset,
+        limit,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn track_get(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<Track> {
+    let api = state.api_required()?;
+    api.track(id).await
+}
+
+#[tauri::command]
+pub async fn similar_artists(
+    state: State<'_, Arc<AppState>>,
+    artist: String,
+) -> CmdResult<SimilarArtistsReply> {
+    let api = state.api_required()?;
+    api.similar_artists(&artist).await
+}
+
+#[tauri::command]
+pub async fn favorite_recommendations(
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<FavoriteRecommendations> {
+    let api = state.api_required()?;
+    api.favorite_recommendations().await
+}
+
+/// Authenticated artwork fetch, returned as a `data:` URL and cached in Rust.
+/// The token is applied server-side and never reaches the webview.
+#[tauri::command]
+pub async fn artwork_url(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> CmdResult<Option<String>> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    if let Some(cached) = state.cached_artwork(path) {
+        return Ok(Some(cached));
+    }
+    let api = state.api_required()?;
+    let (content_type, bytes) = match api.fetch_bytes(path).await {
+        Ok(value) => value,
+        Err(e) if e.is_not_found() => return Ok(None),
+        Err(e) if e.is_auth() => {
+            state.mark_auth_required("error.auth");
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
+    const MAX_ARTWORK: usize = 8 * 1024 * 1024;
+    if bytes.is_empty() || bytes.len() > MAX_ARTWORK {
+        return Ok(None);
+    }
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("image/jpeg")
+        .trim()
+        .to_string();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let data_url = format!("data:{mime};base64,{encoded}");
+    state.cache_artwork(path, data_url.clone());
+    Ok(Some(data_url))
+}
+
+// ---------------------------------------------------------------------------
+// Mixes shelf
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn mixes_list(state: State<'_, Arc<AppState>>) -> CmdResult<MixesReply> {
+    let api = state.api_required()?;
+    api.mixes().await
+}
+
+#[tauri::command]
+pub async fn mix_tracks(state: State<'_, Arc<AppState>>, kind: String) -> CmdResult<MixTracks> {
+    let api = state.api_required()?;
+    api.mix_tracks(&kind).await
+}
+
+#[tauri::command]
+pub async fn mix_play(
+    state: State<'_, Arc<AppState>>,
+    kind: String,
+    start_track_id: Option<i64>,
+    start_index: Option<i64>,
+) -> CmdResult<()> {
+    state.mix_play(kind, start_track_id, start_index).await
+}
+
+#[tauri::command]
+pub async fn mix_pack_enqueue(state: State<'_, Arc<AppState>>) -> CmdResult<JobReply> {
+    let api = state.api_required()?;
+    api.enqueue_mix_pack().await
+}
+
+// ---------------------------------------------------------------------------
+// Playback: start sessions
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn play_track(state: State<'_, Arc<AppState>>, track_id: i64) -> CmdResult<()> {
+    state.play_track(track_id).await
+}
+
+#[tauri::command]
+pub async fn play_list(
+    state: State<'_, Arc<AppState>>,
+    args: PlayListArgs,
+) -> CmdResult<()> {
+    let ids: Vec<i64> = args.track_ids.iter().copied().filter(|id| *id > 0).collect();
+    if ids.is_empty() {
+        return Err(AppError::invalid("no playable tracks"));
+    }
+    let start = match args.start_index {
+        Some(index) if index >= 0 && (index as usize) < ids.len() => Some(ids[index as usize]),
+        _ => ids.first().copied(),
+    };
+    let req = PlayRequest {
+        track_ids: ids,
+        start_track_id: start,
+        name: clean_text(args.name.as_deref().unwrap_or("")),
+        ..Default::default()
+    };
+    state.play_request(req).await
+}
+
+#[tauri::command]
+pub async fn play_album(
+    state: State<'_, Arc<AppState>>,
+    artist: String,
+    album: String,
+) -> CmdResult<()> {
+    let album = clean_text(&album).ok_or_else(|| AppError::invalid("album is required"))?;
+    let artist = clean_text(&artist).unwrap_or_default();
+    let name = if artist.is_empty() {
+        album.clone()
+    } else {
+        format!("{artist} — {album}")
+    };
+    state
+        .play_request(PlayRequest {
+            artist: Some(artist),
+            album: Some(album),
+            name: Some(name),
+            ..Default::default()
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn play_artist(state: State<'_, Arc<AppState>>, artist: String) -> CmdResult<()> {
+    let artist = clean_text(&artist).ok_or_else(|| AppError::invalid("artist is required"))?;
+    let name = artist.clone();
+    state
+        .play_request(PlayRequest {
+            artist: Some(artist),
+            name: Some(name),
+            ..Default::default()
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn radio_start(
+    state: State<'_, Arc<AppState>>,
+    args: RadioArgs,
+) -> CmdResult<()> {
+    let req = RadioRequest {
+        seed_track_id: args.seed_track_id,
+        seed_artist: clean_text(args.seed_artist.as_deref().unwrap_or("")),
+        seed_album: clean_text(args.seed_album.as_deref().unwrap_or("")),
+        session_id: None,
+        proximity: None,
+        station: args.station,
+    };
+    state.radio_start(req).await
+}
+
+#[tauri::command]
+pub async fn radio_tune(
+    state: State<'_, Arc<AppState>>,
+    proximity: String,
+) -> CmdResult<()> {
+    state.tune_radio(proximity).await
+}
+
+#[tauri::command]
+pub async fn session_start(
+    state: State<'_, Arc<AppState>>,
+    seed_track_id: Option<i64>,
+) -> CmdResult<()> {
+    state.session_start(seed_track_id).await
+}
+
+// ---------------------------------------------------------------------------
+// Playback: player bar controls
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn player_state(state: State<'_, Arc<AppState>>) -> PlayerState {
+    state.player_snapshot()
+}
+
+#[tauri::command]
+pub async fn player_play(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state.set_playing(true).await
+}
+
+#[tauri::command]
+pub async fn player_pause(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state.set_playing(false).await
+}
+
+#[tauri::command]
+pub async fn player_toggle(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    let playing = state.player_snapshot().is_playing;
+    state.set_playing(!playing).await
+}
+
+#[tauri::command]
+pub async fn player_next(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state.skip().await
+}
+
+#[tauri::command]
+pub async fn player_previous(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state.previous().await
+}
+
+#[tauri::command]
+pub async fn player_seek(state: State<'_, Arc<AppState>>, position: f64) -> CmdResult<()> {
+    state.seek_to(position).await
+}
+
+#[tauri::command]
+pub async fn player_volume(
+    state: State<'_, Arc<AppState>>,
+    volume: f64,
+) -> CmdResult<f64> {
+    Ok(state.set_volume(volume).await)
+}
+
+#[tauri::command]
+pub async fn player_mute(
+    state: State<'_, Arc<AppState>>,
+    muted: Option<bool>,
+) -> CmdResult<bool> {
+    Ok(state.set_muted(muted).await)
+}
+
+#[tauri::command]
+pub async fn player_like(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state.rate("like").await
+}
+
+#[tauri::command]
+pub async fn player_dislike(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state.rate("dislike").await
+}
+
+#[tauri::command]
+pub fn player_restore(state: State<'_, Arc<AppState>>) {
+    state.restore_if_idle(true);
+}
+
+#[tauri::command]
+pub async fn player_sync_now(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state.sync_now().await
+}
+
+#[tauri::command]
+pub async fn player_dismiss_error(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state.dismiss_error().await
+}
+
+#[tauri::command]
+pub async fn playback_state_get(
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<PlaybackStateReply> {
+    let api = state.api_required()?;
+    api.playback_state_get().await
+}
+
+// ---------------------------------------------------------------------------
+// Playback: queue & session navigation
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn queue_add(state: State<'_, Arc<AppState>>, args: QueueAddArgs) -> CmdResult<()> {
+    let position = clean_text(args.position.as_deref().unwrap_or("")).unwrap_or_else(|| "end".to_string());
+    state
+        .queue_add(args.track_ids, args.track_id, args.artist, args.album, position)
+        .await
+}
+
+#[tauri::command]
+pub async fn queue_remove(state: State<'_, Arc<AppState>>, index: i64) -> CmdResult<()> {
+    state.queue_remove(index).await
+}
+
+#[tauri::command]
+pub async fn session_jump(
+    state: State<'_, Arc<AppState>>,
+    index: Option<i64>,
+    track_id: Option<i64>,
+) -> CmdResult<()> {
+    state.jump(index, track_id).await
+}
+
+// ---------------------------------------------------------------------------
+// Favorites
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn favorites_list(state: State<'_, Arc<AppState>>) -> CmdResult<FavoritesReply> {
+    let api = state.api_required()?;
+    api.favorites().await
+}
+
+#[tauri::command]
+pub async fn favorite_toggle(
+    state: State<'_, Arc<AppState>>,
+    args: FavoriteToggleArgs,
+) -> CmdResult<FavoriteReply> {
+    let api = state.api_required()?;
+    let kind = args.kind.trim();
+    if kind != "track" && kind != "artist" && kind != "album" {
+        return Err(AppError::invalid("unknown favorite type"));
+    }
+    let req = FavoriteToggleRequest {
+        kind,
+        track_id: args.track_id,
+        artist: args.artist.as_deref(),
+        album: args.album.as_deref(),
+    };
+    api.favorite_toggle(&req).await
+}
+
+// ---------------------------------------------------------------------------
+// Later
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn later_list(state: State<'_, Arc<AppState>>) -> CmdResult<LaterReply> {
+    let api = state.api_required()?;
+    api.later_list().await
+}
+
+#[tauri::command]
+pub async fn later_add(state: State<'_, Arc<AppState>>, track_id: i64) -> CmdResult<OkReply> {
+    let api = state.api_required()?;
+    api.later_add(track_id).await
+}
+
+#[tauri::command]
+pub async fn later_remove(state: State<'_, Arc<AppState>>, track_id: i64) -> CmdResult<OkReply> {
+    let api = state.api_required()?;
+    api.later_remove(track_id).await
+}
+
+// ---------------------------------------------------------------------------
+// Playlists
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn playlists_list(state: State<'_, Arc<AppState>>) -> CmdResult<PlaylistsReply> {
+    let api = state.api_required()?;
+    api.playlists().await
+}
+
+#[tauri::command]
+pub async fn playlist_get(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<Playlist> {
+    let api = state.api_required()?;
+    api.playlist(id).await
+}
+
+#[tauri::command]
+pub async fn playlist_create(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    description: Option<String>,
+) -> CmdResult<Playlist> {
+    let api = state.api_required()?;
+    let name = clean_text(&name).ok_or_else(|| AppError::invalid("playlist name is required"))?;
+    api.create_playlist(&name, description.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn playlist_update(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    name: String,
+    description: Option<String>,
+    sort_mode: Option<String>,
+    allow_duplicates: Option<bool>,
+) -> CmdResult<Playlist> {
+    let api = state.api_required()?;
+    let name = clean_text(&name).ok_or_else(|| AppError::invalid("playlist name is required"))?;
+    api.update_playlist(
+        id,
+        &name,
+        description.as_deref().unwrap_or(""),
+        sort_mode.as_deref().unwrap_or("manual"),
+        allow_duplicates.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn playlist_delete(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<OkReply> {
+    let api = state.api_required()?;
+    api.delete_playlist(id).await
+}
+
+#[tauri::command]
+pub async fn playlist_add_tracks(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    track_ids: Vec<i64>,
+) -> CmdResult<PlaylistAddReply> {
+    let api = state.api_required()?;
+    let ids: Vec<i64> = track_ids.into_iter().filter(|id| *id > 0).collect();
+    if ids.is_empty() {
+        return Ok(PlaylistAddReply::default());
+    }
+    api.playlist_add_tracks(id, &ids).await
+}
+
+#[tauri::command]
+pub async fn playlist_remove_track(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    item_id: String,
+) -> CmdResult<OkReply> {
+    let api = state.api_required()?;
+    api.playlist_remove_track(id, &item_id).await
+}
+
+#[tauri::command]
+pub async fn playlist_reorder(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    item_ids: Vec<String>,
+) -> CmdResult<Playlist> {
+    let api = state.api_required()?;
+    api.playlist_reorder(id, item_ids).await
+}
+
+#[tauri::command]
+pub async fn playlist_duplicate(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<Playlist> {
+    let api = state.api_required()?;
+    api.playlist_duplicate(id).await
+}
+
+#[tauri::command]
+pub async fn playlist_from_queue(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+) -> CmdResult<Playlist> {
+    let session_id = state
+        .player_snapshot()
+        .session_id
+        .ok_or_else(|| AppError::new("no_session", "no active playback session"))?;
+    let api = state.api_required()?;
+    api.playlist_from_queue(id, &session_id).await
+}
+
+#[tauri::command]
+pub async fn playlist_from_favorites(
+    state: State<'_, Arc<AppState>>,
+    name: Option<String>,
+) -> CmdResult<Playlist> {
+    let api = state.api_required()?;
+    api.playlist_from_favorites(name.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn playlist_from_later(
+    state: State<'_, Arc<AppState>>,
+    name: Option<String>,
+) -> CmdResult<Playlist> {
+    let api = state.api_required()?;
+    api.playlist_from_later(name.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn playlist_play(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    start_index: Option<i64>,
+    start_track_id: Option<i64>,
+) -> CmdResult<()> {
+    state.playlist_play(id, start_index, start_track_id).await
+}
+
+#[tauri::command]
+pub async fn playlist_radio(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<()> {
+    state.playlist_radio(id).await
+}
+
+// ---------------------------------------------------------------------------
+// Window controls (frameless window: the title bar is replaced by in-app
+// buttons — see components/topbar.ts). These act on the OS window directly,
+// no server involved.
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn window_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+/// Toggle maximize/restore; returns the new maximized state so the UI can
+/// swap its icon without a follow-up query.
+#[tauri::command]
+pub fn window_toggle_maximize(window: tauri::WebviewWindow) -> bool {
+    let maximized = window.is_maximized().unwrap_or(false);
+    if maximized {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+    !maximized
+}
+
+/// Requested close — goes through the normal `CloseRequested` flow (hide to
+/// tray or quit, per settings), same as the native close button would.
+#[tauri::command]
+pub fn window_close(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+// ---------------------------------------------------------------------------
+// Logging & diagnostics
+// ---------------------------------------------------------------------------
+
+/// Append a message from the webview (errors, unhandled rejections, failed
+/// commands) to the shared log file. Never fails — logging must not break UI.
+#[tauri::command]
+pub fn log_frontend(level: String, message: String) {
+    let level = match level.to_ascii_uppercase().as_str() {
+        "ERROR" => "ERROR",
+        "WARN" => "WARN",
+        "DEBUG" => "DEBUG",
+        _ => "INFO",
+    };
+    let text: String = message.chars().take(4000).collect();
+    crate::logging::log(level, "webview", &text);
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogsInfo {
+    pub path: String,
+    pub dir: String,
+}
+
+#[tauri::command]
+pub fn logs_info() -> CmdResult<LogsInfo> {
+    let path = crate::logging::log_path()
+        .ok_or_else(|| AppError::internal("logs are not initialized"))?;
+    let dir = crate::logging::logs_dir().unwrap_or_else(|| path.clone());
+    Ok(LogsInfo {
+        path: path.to_string_lossy().into_owned(),
+        dir: dir.to_string_lossy().into_owned(),
+    })
+}
+
+/// Return the tail of the current log file (at most `maxBytes`, capped at
+/// 1 MiB) so the Settings screen can show/copy it without leaving the app.
+#[tauri::command]
+pub fn logs_tail(max_bytes: Option<usize>) -> CmdResult<String> {
+    let limit = max_bytes.unwrap_or(128 * 1024).clamp(1024, 1024 * 1024);
+    Ok(crate::logging::read_tail(limit))
+}
+
+/// Open the logs folder in the system file manager.
+#[tauri::command]
+pub fn open_logs_dir() -> CmdResult<()> {
+    let dir = crate::logging::logs_dir()
+        .ok_or_else(|| AppError::internal("logs are not initialized"))?;
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("explorer").arg(&dir).spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(&dir).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    result.map(|_| ()).map_err(|e| AppError::internal(format!("open logs dir: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_limits_are_clamped() {
+        assert_eq!(clamp_page(None, None), (0, 200));
+        assert_eq!(clamp_page(Some(-5), Some(0)), (0, 1));
+        assert_eq!(clamp_page(Some(50), Some(5000)), (50, 2000));
+    }
+
+    #[test]
+    fn play_list_args_deserialize_camel_case() {
+        let args: PlayListArgs = serde_json::from_str(
+            r#"{"trackIds":[3,1,2],"startIndex":1,"name":"My List"}"#,
+        )
+        .unwrap();
+        assert_eq!(args.track_ids, vec![3, 1, 2]);
+        assert_eq!(args.start_index, Some(1));
+        assert_eq!(args.name.as_deref(), Some("My List"));
+
+        let args: QueueAddArgs = serde_json::from_str(r#"{"trackId":7}"#).unwrap();
+        assert_eq!(args.track_id, Some(7));
+        assert!(args.position.is_none());
+    }
+}
