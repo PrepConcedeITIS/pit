@@ -1,0 +1,9 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/resources/mpv/*
+!src-tauri/resources/mpv/.keep
+src-tauri/gen/
+*.log
+.DS_Store
+Thumbs.db
