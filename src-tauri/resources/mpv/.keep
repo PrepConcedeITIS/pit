@@ -1,0 +1,2 @@
+# mpv binaries are fetched by `scripts/fetch-mpv.ps1` / `scripts/fetch-mpv.sh` at build time.
+# This directory only carries a placeholder so the Tauri resource glob never fails.

@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+#
+# Build The Pit for macOS — .app + .dmg under
+# src-tauri/target/release/bundle/. Safe to run from any directory.
+#
+# Usage:
+#   ./scripts/build-mac.sh                # checks + tests + build, mpv bundled
+#   ./scripts/build-mac.sh --skip-tests   # skip the frontend checks
+#   ./scripts/build-mac.sh --no-bundle-mpv
+#   ./scripts/build-mac.sh --mpv /path/to/mpv
+#
+# Prerequisites (verified below): Xcode Command Line Tools, Rust >= 1.92,
+# Node >= 20.19 (ideally >= 22.12), npm.
+#
+# mpv bundling (default ON): the script takes a local mpv (Homebrew /
+# MacPorts / PATH / $THEPIT_MPV / --mpv), copies it plus every non-system
+# dylib dependency into src-tauri/resources/mpv/ (flat), rewrites all
+# references to @loader_path/<name> via install_name_tool, re-signs every
+# file ad-hoc (codesign -s -) and smoke-tests it. Tauri then bundles the
+# directory via the existing `resources/mpv/*` glob and the app's resolver
+# finds it inside the .app — the DMG plays out of the box, no mpv needed on
+# the target Mac. Files land in a gitignored directory; nothing is committed.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[33mwarning:\033[0m %s\n' "$*"; }
+die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# version_ge A B — true when dotted version A >= B.
+version_ge() {
+  local IFS='.'
+  local -a a=($1) b=($2)
+  local i x y
+  for ((i = 0; i < ${#a[@]} || i < ${#b[@]}]; i++)); do
+    x=${a[i]:-0}
+    y=${b[i]:-0}
+    ((10#$x > 10#$y)) && return 0
+    ((10#$x < 10#$y)) && return 1
+  done
+  return 0
+}
+
+# ---------------------------------------------------------------- args ----
+SKIP_TESTS=0
+BUNDLE_MPV=1
+MPV_SRC=""
+while (( $# > 0 )); do
+  case "$1" in
+    --skip-tests) SKIP_TESTS=1 ;;
+    --bundle-mpv) BUNDLE_MPV=1 ;;
+    --no-bundle-mpv) BUNDLE_MPV=0 ;;
+    --mpv)
+      shift
+      (( $# > 0 )) || die "--mpv requires a path argument"
+      MPV_SRC="$1"
+      BUNDLE_MPV=1
+      ;;
+    -h | --help)
+      cat <<'HELP'
+Build The Pit for macOS (.app + .dmg).
+
+Usage: ./scripts/build-mac.sh [options]
+
+Options:
+  --skip-tests     skip `npm run typecheck` + `npm run test`
+  --bundle-mpv     bundle mpv into the .app (default; needs a local mpv)
+  --no-bundle-mpv  build without bundling mpv (target Mac needs its own mpv)
+  --mpv PATH       mpv executable to bundle from (default search order:
+                   $THEPIT_MPV, Homebrew prefix, PATH, /opt/local/bin/mpv)
+  -h, --help       this help
+HELP
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1 (try --help)" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+# ---------------------------------------------------- prerequisites ----
+say "Checking prerequisites"
+
+command -v xcode-select >/dev/null 2>&1 && xcode-select -p >/dev/null 2>&1 ||
+  die "Xcode Command Line Tools are missing. Install them: xcode-select --install"
+
+command -v cargo >/dev/null 2>&1 ||
+  die "cargo not found. Install Rust from https://rustup.rs"
+RUSTC_VER="$(rustc --version | awk '{print $2}')"
+version_ge "$RUSTC_VER" "1.92.0" ||
+  die "rustc $RUSTC_VER is too old (need >= 1.92). Run: rustup update stable"
+
+command -v node >/dev/null 2>&1 ||
+  die "node not found. Install Node (e.g. brew install node)"
+NODE_VER="$(node --version | sed 's/^v//')"
+NODE_MAJOR="${NODE_VER%%.*}"
+if ((NODE_MAJOR >= 22)); then
+  version_ge "$NODE_VER" "22.12.0" ||
+    die "node $NODE_VER is too old for Vite 8 (need >= 22.12, or a 20.19+ line)"
+elif ((NODE_MAJOR == 20)); then
+  version_ge "$NODE_VER" "20.19.0" ||
+    die "node $NODE_VER is too old for Vite 8 (need >= 20.19)"
+else
+  die "node $NODE_VER is too old (need >= 20.19, ideally >= 22.12)"
+fi
+
+# ------------------------------------------------- frontend deps/tests ----
+say "Installing frontend dependencies (npm ci)"
+[[ -f package-lock.json ]] || die "package-lock.json is missing — run npm install once and commit it"
+npm ci --no-audit --no-fund
+
+if [[ "$SKIP_TESTS" -eq 0 ]]; then
+  say "Frontend typecheck + tests"
+  npm run typecheck
+  npm run test
+fi
+
+# ------------------------------------------------------- mpv bundling ----
+MPV_BUNDLED=0
+stage_mpv() {
+  local src="$1"
+  local stage="$ROOT/src-tauri/resources/mpv"
+  local deferred="$ROOT/src-tauri/target/mpv-bundle-deferred.txt"
+
+  mkdir -p "$stage" "$(dirname "$deferred")"
+
+  # Clean anything staged by a previous run (keep the committed .keep).
+  find "$stage" -mindepth 1 ! -name '.keep' -exec rm -rf {} + 2>/dev/null || true
+
+  say "Staging mpv from: $src"
+  cp -f "$src" "$stage/mpv"
+  chmod +x "$stage/mpv"
+
+  # BFS over the dylib dependency graph. otool -L prints the file itself on
+  # line 1, then one indented "path (compatibility version ...)" per dep.
+  local -a queue=("$stage/mpv")
+  local qi=0
+  : > "$deferred"
+  local file dep base line
+  while (( qi < ${#queue[@]} )); do
+    file="${queue[$qi]}"
+    qi=$((qi + 1))
+
+    # Each dependency line: leading whitespace + "path (compatibility version ...)".
+    while IFS= read -r line; do
+      dep="${line%% *}"
+      [[ -n "$dep" ]] || continue
+      base="${dep##*/}"
+
+      case "$dep" in
+        @rpath/*|@loader_path/*|@executable_path/*)
+          # Relative references: resolve against the staged tree later,
+          # once we know which dylibs made it into the bundle.
+          printf '%s\n' "$file|$dep|$base" >> "$deferred"
+          continue
+          ;;
+      esac
+
+      # Only Homebrew/MacPorts paths get bundled; /usr/lib + /System are
+      # present on every Mac (deployment target handles availability).
+      case "$dep" in
+        /opt/homebrew/*|/usr/local/*|/opt/local/*) ;;
+        *) continue ;;
+      esac
+
+      case "$dep" in
+        *.framework/*)
+          die "mpv dependency is a framework bundle: $dep — flat bundling cannot handle it; rebuild with --no-bundle-mpv"
+          ;;
+        esac
+
+      if [[ -e "$stage/$base" ]]; then
+        cmp -s "$dep" "$stage/$base" ||
+          die "dylib name conflict in bundle: $base (from $dep)"
+      else
+        cp "$dep" "$stage/$base"
+        queue+=("$stage/$base")
+      fi
+      # Always rewrite this file's reference — even when the dylib was
+      # already staged for an earlier dependent.
+      install_name_tool -change "$dep" "@loader_path/$base" "$file"
+    done < <(otool -L "$file" | tail -n +2 | sed -e 's/^[[:space:]]*//' -e 's/ (compatibility version.*$//')
+  done
+
+  # Deferred relative references: rewrite when the basename is bundled,
+  # otherwise fail loudly (they would break on a machine without the source).
+  if [[ -s "$deferred" ]]; then
+    local dfile ddep dbase
+    while IFS='|' read -r dfile ddep dbase; do
+      [[ -n "$dfile" ]] || continue
+      if [[ -e "$stage/$dbase" ]]; then
+        install_name_tool -change "$ddep" "@loader_path/$dbase" "$dfile"
+        continue
+      fi
+      die "unresolvable relative dylib reference: $ddep (in $(basename "$dfile")) — flat bundling cannot handle it; rebuild with --no-bundle-mpv"
+    done < "$deferred"
+  fi
+
+  # Set install IDs + ad-hoc sign every staged file (install_name_tool
+  # invalidates existing signatures; arm64 needs at least ad-hoc ones).
+  local f b
+  for f in "$stage"/*; do
+    b="${f##*/}"
+    [[ "$b" == ".keep" || "$b" == "mpv" ]] && continue
+    install_name_tool -id "@loader_path/$b" "$f"
+    codesign --force --sign - "$f"
+  done
+  codesign --force --sign - "$stage/mpv"
+
+  # Nothing may still point at Homebrew/MacPorts paths — those would load
+  # on the build machine but break on the friend's Mac.
+  local deps
+  for f in "$stage"/*; do
+    b="${f##*/}"
+    [[ "$b" == ".keep" ]] && continue
+    deps="$(otool -L "$f" | tail -n +2 | sed -e 's/^[[:space:]]*//' -e 's/ (compatibility version.*$//')"
+    if grep -qE '^(/opt/homebrew|/usr/local|/opt/local)/' <<< "$deps"; then
+      die "staged $b still references a Homebrew/MacPorts path — bundling incomplete"
+    fi
+  done
+
+  # Smoke test: the staged tree must actually run.
+  local version_out
+  if ! version_out="$("$stage/mpv" --version 2>&1)"; then
+    printf '%s\n' "$version_out"
+    die "staged mpv failed to start — bundling is broken"
+  fi
+  printf '%s\n' "$version_out"
+
+  MPV_BUNDLED=1
+}
+
+if [[ "$BUNDLE_MPV" -eq 1 ]]; then
+  if [[ -z "$MPV_SRC" ]]; then
+    if [[ -n "${THEPIT_MPV:-}" ]]; then
+      MPV_SRC="$THEPIT_MPV"
+    elif command -v brew >/dev/null 2>&1; then
+      MPV_SRC="$(brew --prefix 2>/dev/null)/bin/mpv"
+    fi
+    if [[ -z "$MPV_SRC" || ! -f "$MPV_SRC" ]]; then
+      MPV_SRC="$(command -v mpv 2>/dev/null || true)"
+    fi
+    if [[ -z "$MPV_SRC" || ! -f "$MPV_SRC" ]]; then
+      if [[ -x /opt/local/bin/mpv ]]; then
+        MPV_SRC="/opt/local/bin/mpv"
+      fi
+    fi
+  fi
+  if [[ -z "$MPV_SRC" || ! -f "$MPV_SRC" ]]; then
+    warn "no mpv found on this machine — the DMG will NOT contain mpv; the target Mac will need: brew install mpv"
+  else
+    stage_mpv "$MPV_SRC"
+  fi
+else
+  say "mpv bundling skipped (--no-bundle-mpv)"
+fi
+
+# ---------------------------------------------------------- tauri build ----
+say "Building The Pit (release; the first run compiles ~450 crates — be patient)"
+npm run tauri -- build
+
+# ---------------------------------------------------------- artifacts ----
+say "Artifacts"
+found=0
+while IFS= read -r artifact; do
+  ls -lh "$artifact"
+  found=1
+done < <(find src-tauri/target/release/bundle -maxdepth 2 \( -name '*.dmg' -o -name '*.app' \) 2>/dev/null)
+if [[ "$found" -eq 0 ]]; then
+  warn "no bundle artifacts found under src-tauri/target/release/bundle"
+fi
+
+if [[ "$MPV_BUNDLED" -eq 1 ]]; then
+  say "Playback engine"
+  echo "mpv is bundled inside the .app — the DMG plays out of the box on the"
+  echo "build machine's architecture (arm64 on Apple Silicon). No mpv needed"
+  echo "on the target Mac."
+  du -sh src-tauri/resources/mpv 2>/dev/null || true
+else
+  say "Playback engine"
+  if command -v mpv >/dev/null 2>&1 || [[ -x /opt/homebrew/bin/mpv ]] || [[ -x /usr/local/bin/mpv ]]; then
+    echo "System mpv found — playback works on this machine."
+  else
+    warn "mpv was not found and was not bundled. The app will browse but NOT play"
+    warn "until the target machine installs it: brew install mpv"
+  fi
+fi
+
+cat <<'EOF'
+
+The DMG is unsigned (no Apple Developer ID / notarization), so on first
+launch macOS may refuse to open the app. Either:
+  - right-click "The Pit.app" -> Open (confirm the dialog), or
+  - run:  xattr -dr com.apple.quarantine "/Applications/The Pit.app"
+
+Note: the DMG carries the build machine's architecture only (arm64 DMG from
+an Apple Silicon Mac will not run on Intel Macs).
+
+Done.
+EOF
