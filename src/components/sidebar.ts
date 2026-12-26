@@ -5,6 +5,7 @@ import { navigate, type Route } from "../app-state";
 import { createPlaylistDialog } from "../actions";
 import { t } from "../i18n";
 import type { Playlist } from "../types";
+import logoUrl from "../assets/logo.png";
 import { el } from "./dom";
 import { artworkImg } from "./artwork";
 import { icon, type IconName } from "./icons";
@@ -54,7 +55,7 @@ export function createSidebar(): SidebarHandle {
 
   // Brand
   const brandMark = el("div", { class: "brand-mark" });
-  brandMark.appendChild(icon("music"));
+  brandMark.appendChild(el("img", { class: "brand-logo", src: logoUrl, alt: "", draggable: "false" }));
   sidebar.appendChild(el("div", { class: "brand" }, [brandMark, el("div", { class: "brand-name", text: t("app.name") })]));
 
   // Main nav

@@ -16,7 +16,6 @@
   --accent-strong: #a78bfa;
   --accent-soft: rgba(139, 92, 246, 0.16);
   --accent-2: #22d3ee;
-  --brand-gradient: linear-gradient(135deg, #8b5cf6 0%, #6366f1 45%, #22d3ee 100%);
   --danger: #f87171;
   --danger-soft: rgba(248, 113, 113, 0.14);
   --success: #34d399;
@@ -157,12 +156,17 @@ img {
 .brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  background: var(--brand-gradient);
+  flex: 0 0 auto;
   display: grid;
   place-items: center;
-  color: #fff;
-  box-shadow: 0 6px 18px rgba(99, 102, 241, 0.35);
+}
+
+.brand-logo {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 18px rgba(99, 102, 241, 0.35));
 }
 
 .brand-name {
@@ -1765,7 +1769,6 @@ input[type="range"].slider:focus-visible::-webkit-slider-thumb {
 .connect-brand .brand-mark {
   width: 44px;
   height: 44px;
-  border-radius: 13px;
 }
 
 .connect-card h1 {

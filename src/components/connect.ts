@@ -5,8 +5,8 @@ import { api, errorMessage } from "../api";
 import { loadPlaylists, refreshFavoriteIds, refreshLaterIds, refreshStatus } from "../app-state";
 import { t } from "../i18n";
 import type { ConnectArgs } from "../types";
+import logoUrl from "../assets/logo.png";
 import { el } from "./dom";
-import { icon } from "./icons";
 import { createWindowControls } from "./window-controls";
 
 export interface ConnectOptions {
@@ -28,7 +28,7 @@ export function createConnectScreen(opts: ConnectOptions): HTMLElement {
   const card = el("div", { class: "connect-card" });
 
   const brandMark = el("div", { class: "brand-mark" });
-  brandMark.appendChild(icon("music"));
+  brandMark.appendChild(el("img", { class: "brand-logo", src: logoUrl, alt: "", draggable: "false" }));
   const brand = el("div", { class: "connect-brand" }, [
     brandMark,
     el("div", {}, [el("h1", { text: t("connect.title") })]),
