@@ -1,9 +1,34 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (CI on master + staging fix — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (CI iteration: rpath resolution + bash 3.2 — first entry below). Repo HEAD:
 `6c685eb`; the desktop work is tracked in git now, and this session's
 `midi-mixer-thepit` directory rename is staged but uncommitted.
+
+**Second CI failure — @rpath references + bash 3.2 arithmetic (2026-12-27,
+run 52023588704 on 86c6178, logs read autonomously via the CI-monitor
+automation's token):** the two-phase staging itself worked (no false
+conflict), but phase 2 died on `unresolvable relative dylib reference:
+@rpath/libbrotlicommon.1.dylib (in libbrotlidec.1.dylib)` — brew's brotli
+libraries reference each other through @rpath, so libbrotlicommon was never
+discovered via an absolute path and never staged. The log also exposed a
+silent bug: `version_ge` broke on the runner's bash 3.2 — `for ((i <
+${#a[@]} || i < ${#b[@]}))` misparsed (`((: i < 3 || i < 3]: syntax
+error`), the function returned 0 and both version checks silently passed.
+Fixes: (1) relative references are resolved during phase 1 — first next to
+the referencing file's own directory (@loader_path/@executable_path deps),
+then through its LC_RPATH entries (rpath values are directories; the
+dependency basename is appended), then through the standard brew lib dirs;
+hits under /usr/lib + /System are left alone (their rpaths resolve on every
+Mac); truly unresolvable references are collected during the traversal and
+reported together as a fatal list (one shot, not first-offender-dies).
+(2) bash 3.2 hardening everywhere: `version_ge` rewritten with `[ ]`
+comparisons and separate array assignments; the BFS `while (( qi <
+${#queue[@]} ))`, arg parsing `(( $# > 0 ))` and the `--mpv` guard converted
+to `[ ]` form. The whole script was rewritten in one pass (targeted edits
+kept mismatching on invisible bytes) and is `bash -n` clean; version_ge was
+unit-checked via Git-bash (1.92.0>=1.92.0, 22.5<22.12, 24.1>=22.12,
+1.93>=1.92, 20.19>=20.19, 20.18<20.19 — all pass).
 
 **CI moved to master + mpv-staging false-conflict fix (2026-12-27, user ran
 the workflow):** the user made the repo public (standard macOS runner minutes

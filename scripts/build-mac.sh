@@ -18,11 +18,15 @@
 # references to @loader_path/<name> via install_name_tool, re-signs every
 # file ad-hoc (codesign -s -) and smoke-tests it. Staging runs in two
 # phases: the dependency traversal never touches the staged copies, all
-# rewrites are recorded and applied afterwards (see stage_mpv). Tauri then
-# bundles the directory via the existing `resources/mpv/*` glob and the
-# app's resolver finds it inside the .app — the DMG plays out of the box,
-# no mpv needed on the target Mac. Files land in a gitignored directory;
-# nothing is committed.
+# rewrites are recorded and applied afterwards (see stage_mpv). Relative
+# (@rpath/@loader_path) references are resolved during the traversal.
+# Tauri then bundles the directory via the existing `resources/mpv/*` glob
+# and the app's resolver finds it inside the .app — the DMG plays out of
+# the box, no mpv needed on the target Mac. Files land in a gitignored
+# directory; nothing is committed.
+#
+# Bash 3.2 compatible (macOS /bin/bash): no associative arrays and no
+# ${#a[@]} expansions inside (( )) arithmetic contexts.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,15 +37,27 @@ warn() { printf '\033[33mwarning:\033[0m %s\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 # version_ge A B — true when dotted version A >= B.
+# Deliberately avoids `(( ... ${#a[@]} ... ))`: the macOS runner's bash 3.2
+# misparses array-length expansions inside an arithmetic for-header (CI run
+# 52023588704: `((: i < 3 || i < 3]: syntax error`), after which the
+# function returned 0 and both version checks silently passed. Plain [ ]
+# tests are bulletproof on bash 3.2.
 version_ge() {
   local IFS='.'
-  local -a a=($1) b=($2)
-  local i x y
-  for ((i = 0; i < ${#a[@]} || i < ${#b[@]}]; i++)); do
+  local -a a b
+  a=($1)
+  b=($2)
+  local i=0 x y
+  while [ "$i" -lt "${#a[@]}" ] || [ "$i" -lt "${#b[@]}" ]; do
     x=${a[i]:-0}
     y=${b[i]:-0}
-    ((10#$x > 10#$y)) && return 0
-    ((10#$x < 10#$y)) && return 1
+    if [ "$x" -gt "$y" ]; then
+      return 0
+    fi
+    if [ "$x" -lt "$y" ]; then
+      return 1
+    fi
+    i=$((i + 1))
   done
   return 0
 }
@@ -50,14 +66,14 @@ version_ge() {
 SKIP_TESTS=0
 BUNDLE_MPV=1
 MPV_SRC=""
-while (( $# > 0 )); do
+while [ "$#" -gt 0 ]; do
   case "$1" in
     --skip-tests) SKIP_TESTS=1 ;;
     --bundle-mpv) BUNDLE_MPV=1 ;;
     --no-bundle-mpv) BUNDLE_MPV=0 ;;
     --mpv)
       shift
-      (( $# > 0 )) || die "--mpv requires a path argument"
+      [ "$#" -gt 0 ] || die "--mpv requires a path argument"
       MPV_SRC="$1"
       BUNDLE_MPV=1
       ;;
@@ -130,6 +146,7 @@ stage_mpv() {
   local workdir="$ROOT/src-tauri/target"
   local rewrites="$workdir/mpv-rewrites.tsv"
   local map="$workdir/mpv-staged.tsv"
+  local unresolved="$workdir/mpv-unresolved.tsv"
 
   mkdir -p "$stage" "$workdir"
 
@@ -137,6 +154,7 @@ stage_mpv() {
   find "$stage" -mindepth 1 ! -name '.keep' -exec rm -rf {} + 2>/dev/null || true
   : > "$rewrites"
   : > "$map"
+  : > "$unresolved"
 
   say "Staging mpv from: $src"
   cp -f "$src" "$stage/mpv"
@@ -154,8 +172,8 @@ stage_mpv() {
   # Cellar/ path — e.g. libavcodec.)
   local -a queue=("$stage/mpv")
   local qi=0
-  local file dep base line staged_src
-  while (( qi < ${#queue[@]} )); do
+  local file dep src base line staged_src orig rp cand resolved d
+  while [ "$qi" -lt "${#queue[@]}" ]; do
     file="${queue[$qi]}"
     qi=$((qi + 1))
 
@@ -165,26 +183,85 @@ stage_mpv() {
       dep="${line%% *}"
       [[ -n "$dep" ]] || continue
       base="${dep##*/}"
+      src=""
 
       case "$dep" in
-        @rpath/*|@loader_path/*|@executable_path/*)
-          # Relative reference: record it; phase 2 resolves it against the
-          # finished flat bundle.
-          printf '%s\t%s\t%s\n' "$file" "$dep" "$base" >> "$rewrites"
+        @rpath/* | @loader_path/* | @executable_path/*)
+          # Relative reference. If the dylib is already staged, just record
+          # the rewrite (phase 2 applies it against the finished flat
+          # bundle). Otherwise brew libraries sometimes reference each
+          # other through @rpath instead of absolute paths (CI run
+          # 52023588704: libbrotlidec -> @rpath/libbrotlicommon.1.dylib),
+          # so locate the real file: first next to the referencing file's
+          # own directory (@loader_path/@executable_path deps), then via
+          # its LC_RPATH entries, then via the standard brew lib dirs.
+          if [[ -e "$stage/$base" ]]; then
+            printf '%s\t%s\t%s\n' "$file" "$dep" "$base" >> "$rewrites"
+            continue
+          fi
+          if [[ "$file" == "$stage/mpv" ]]; then
+            orig="$MPV_SRC"
+          else
+            orig="$(awk -F'\t' -v b="${file##*/}" '$1 == b { print $2; exit }' "$map")"
+          fi
+          resolved=""
+          if [[ -n "$orig" && -f "$orig" ]]; then
+            case "$dep" in
+              @loader_path/* | @executable_path/*)
+                cand="$(dirname "$orig")/${dep#*/}"
+                if [[ -f "$cand" ]]; then
+                  resolved="$cand"
+                fi
+                ;;
+            esac
+            if [[ -z "$resolved" ]]; then
+              # LC_RPATH entries are directories; the dependency basename
+              # is appended to them.
+              while IFS= read -r rp; do
+                [[ -n "$rp" ]] || continue
+                case "$rp" in
+                  @loader_path | @executable_path) cand="$(dirname "$orig")/$base" ;;
+                  @loader_path/* | @executable_path/*) cand="$(dirname "$orig")/${rp#*/}/$base" ;;
+                  /*) cand="$rp/$base" ;;
+                  *) continue ;;
+                esac
+                if [[ -f "$cand" ]]; then
+                  resolved="$cand"
+                  break
+                fi
+              done < <(otool -l "$orig" 2>/dev/null | awk '/cmd LC_RPATH/{f=1;next} f && /path/{print $2; f=0}')
+            fi
+          fi
+          if [[ -z "$resolved" ]]; then
+            for d in /opt/homebrew/opt/*/lib /usr/local/opt/*/lib /opt/homebrew/lib /usr/local/lib /opt/local/lib; do
+              if [[ -f "$d/$base" ]]; then
+                resolved="$d/$base"
+                break
+              fi
+            done
+          fi
+          if [[ -z "$resolved" ]]; then
+            printf '%s\t%s\n' "$file" "$dep" >> "$unresolved"
+            continue
+          fi
+          case "$resolved" in
+            /usr/lib/* | /System/*) continue ;; # system library via rpath — present on every Mac
+          esac
+          src="$resolved"
+          ;;
+        /opt/homebrew/* | /usr/local/* | /opt/local/*)
+          # Only Homebrew/MacPorts paths get bundled; /usr/lib + /System
+          # are present on every Mac (deployment target handles availability).
+          src="$dep"
+          ;;
+        *)
           continue
           ;;
       esac
 
-      # Only Homebrew/MacPorts paths get bundled; /usr/lib + /System are
-      # present on every Mac (deployment target handles availability).
-      case "$dep" in
-        /opt/homebrew/*|/usr/local/*|/opt/local/*) ;;
-        *) continue ;;
-      esac
-
-      case "$dep" in
+      case "$src" in
         *.framework/*)
-          die "mpv dependency is a framework bundle: $dep — flat bundling cannot handle it; rebuild with --no-bundle-mpv"
+          die "mpv dependency is a framework bundle: $src — flat bundling cannot handle it; rebuild with --no-bundle-mpv"
           ;;
       esac
 
@@ -193,11 +270,11 @@ stage_mpv() {
         # (compare against the untouched source, never the rewritten copy).
         staged_src="$(awk -F'\t' -v b="$base" '$1 == b { print $2; exit }' "$map")"
         [[ -n "$staged_src" ]] || die "internal error: $base staged without a recorded source"
-        cmp -s "$dep" "$staged_src" ||
-          die "dylib name conflict in bundle: $base ($dep vs $staged_src)"
+        cmp -s "$src" "$staged_src" ||
+          die "dylib name conflict in bundle: $base ($src vs $staged_src)"
       else
-        cp "$dep" "$stage/$base"
-        printf '%s\t%s\n' "$base" "$dep" >> "$map"
+        cp "$src" "$stage/$base"
+        printf '%s\t%s\n' "$base" "$src" >> "$map"
         queue+=("$stage/$base")
       fi
       # Record the rewrite for this file (deduped with sort -u in phase 2 —
@@ -206,15 +283,27 @@ stage_mpv() {
     done < <(otool -L "$file" | tail -n +2 | sed -e 's/^[[:space:]]*//' -e 's/ (compatibility version.*$//')
   done
 
-  # Phase 2 — apply every recorded rewrite exactly once. Relative
-  # references resolve against the finished flat bundle; anything
-  # unresolvable would break on a machine without Homebrew, so fail loudly.
+  # Nothing may remain unresolvable: a leftover relative reference would
+  # load on the build machine (its LC_RPATH entries still point into brew)
+  # but break on a friend's Mac — the same reason phase 4 scans for
+  # leftover absolute paths. Report every offender at once.
+  if [[ -s "$unresolved" ]]; then
+    {
+      printf 'unresolvable relative dylib references:\n'
+      cat "$unresolved"
+    } >&2
+    die "flat bundling cannot handle the references listed above; rebuild with --no-bundle-mpv"
+  fi
+
+  # Phase 2 — apply every recorded rewrite exactly once (sort -u drops
+  # duplicates). Relative references were already resolved to staged
+  # dylibs in phase 1; the guard below is a safety net.
   say "Rewriting dylib references"
   local rf rd rb
   while IFS=$'\t' read -r rf rd rb; do
     [[ -n "$rf" ]] || continue
     [[ -e "$stage/$rb" ]] ||
-      die "unresolvable relative dylib reference: $rd (in $(basename "$rf")) — flat bundling cannot handle it; rebuild with --no-bundle-mpv"
+      die "internal error: rewrite target $stage/$rb missing (reference $rd in $rf)"
     [[ "$rd" == "@loader_path/$rb" ]] && continue
     install_name_tool -change "$rd" "@loader_path/$rb" "$rf"
   done < <(sort -u "$rewrites")
