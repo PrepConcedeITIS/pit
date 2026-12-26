@@ -1,9 +1,31 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (macOS build prep — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (macOS build prep + mpv bundling — first entry below). Repo HEAD:
 `6c685eb`; the desktop work is tracked in git now, and this session's
 `midi-mixer-thepit` directory rename is staged but uncommitted.
+
+**mpv bundled into the macOS app (2026-12-27, user follow-up «добавь mpv в
+бандл»):** `scripts/build-mac.sh` now stages mpv into
+`src-tauri/resources/mpv/` (flat) before `tauri build`, so the existing
+`resources/mpv/*` bundle glob ships it and the resolver's resource-dir
+searches find it inside the .app — no Rust changes. Staging: source mpv
+(`--mpv` flag → `$THEPIT_MPV` → `brew --prefix`/bin/mpv → PATH →
+`/opt/local/bin/mpv`); BFS over `otool -L` copying every non-system dylib
+(`/opt/homebrew/*`, `/usr/local/*`, `/opt/local/*`; `.framework` deps and
+unresolvable @rpath/@loader_path refs abort with a pointer to
+`--no-bundle-mpv`); `install_name_tool -change` rewrites every reference to
+`@loader_path/<basename>` (including re-references to already-staged dylibs —
+the rewrite must not be skipped on the dedupe path); `-id` + ad-hoc
+`codesign -s -` on every staged file (install_name_tool invalidates brew's
+signatures; arm64 requires at least ad-hoc ones); a leftover scan (any
+remaining brew-path reference is fatal — it would load on the build machine
+but break on a friend's Mac); and a `mpv --version` smoke test. New flags:
+`--bundle-mpv` (default) / `--no-bundle-mpv` / `--mpv PATH`. Script is
+bash-3.2 compatible (macOS `/bin/bash`); `bash -n` clean via Git-bash. The
+target machine needs nothing installed — the DMG is self-contained for
+playback (arm64-only when built on Apple Silicon; DMG grows by the ffmpeg &
+co. dylib tree). First real run pending on the user's M2 Mac.
 
 **macOS build prep (2026-12-27, user request: build for an Apple M2 Mac on
 their own machine):** new `scripts/build-mac.sh` — checks Xcode CLT, rustc
