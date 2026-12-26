@@ -86,9 +86,12 @@ impl MediaControl {
                 move |event: NonNull<MPRemoteCommandEvent>| -> MPRemoteCommandHandlerStatus {
                     // This handler is registered only on changePlaybackPositionCommand,
                     // so the event is always MPChangePlaybackPositionCommandEvent.
-                    let event =
-                        unsafe { &*event.as_ptr().cast::<MPChangePlaybackPositionCommandEvent>() };
-                    let position = unsafe { event.positionTime() };
+                    // No inner `unsafe` needed: the whole block body is
+                    // lexically inside the `unsafe` block of `init()` (Rust's
+                    // unsafe checking is lexical, not dynamic), and nested
+                    // blocks trip `unused_unsafe` (CI run 52025460421).
+                    let event = &*event.as_ptr().cast::<MPChangePlaybackPositionCommandEvent>();
+                    let position = event.positionTime();
                     cb(MediaCommand::SeekTo(position.max(0.0)));
                     command_status()
                 },
@@ -134,14 +137,19 @@ impl MediaControl {
         // `AnyObject` itself implements no `AsRef`, so the `Retained<T>: AsRef`
         // forwarding impl does not apply — go through `Deref` instead.
         let object_refs: Vec<&AnyObject> = objects.iter().map(|obj| &**obj).collect();
-        let keys: [&'static NSString; 6] = [
-            MPMediaItemPropertyTitle,
-            MPMediaItemPropertyArtist,
-            MPMediaItemPropertyAlbumTitle,
-            MPMediaItemPropertyPlaybackDuration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime,
-            MPNowPlayingInfoPropertyPlaybackRate,
-        ];
+        // The MPMediaItemProperty* / MPNowPlayingInfoProperty* keys are
+        // extern statics — reading them is unsafe outside an unsafe block
+        // (E0133 on every macOS run before this).
+        let keys: [&'static NSString; 6] = unsafe {
+            [
+                MPMediaItemPropertyTitle,
+                MPMediaItemPropertyArtist,
+                MPMediaItemPropertyAlbumTitle,
+                MPMediaItemPropertyPlaybackDuration,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime,
+                MPNowPlayingInfoPropertyPlaybackRate,
+            ]
+        };
         let dict = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &object_refs);
         unsafe {
             center.setNowPlayingInfo(Some(&dict));
