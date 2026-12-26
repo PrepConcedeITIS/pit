@@ -1,9 +1,25 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (macOS build prep + mpv bundling — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (macOS build prep + mpv bundling + manual CI — first entry below). Repo HEAD:
 `6c685eb`; the desktop work is tracked in git now, and this session's
 `midi-mixer-thepit` directory rename is staged but uncommitted.
+
+**Manual macOS DMG workflow (2026-12-27, user request «add github action with
+manual start … plug and play dmg»):** new `.github/workflows/macos-dmg.yml`
+in the pit repo — `workflow_dispatch` only, `macos-latest` (Apple
+Silicon/arm64), `timeout-minutes: 90`: checkout → setup-node 22 (+ npm
+cache) → cargo registry/git cache → `brew install mpv` (the bundling
+source) → `./scripts/build-mac.sh` (npm ci, typecheck + vitest, mpv staging
+with install_name_tool/ad-hoc signing/smoke test, `tauri build`) →
+artifact `thepit-macos-arm64` (the DMG only, 14-day retention,
+`if-no-files-found: error`) + a step-summary line with the DMG size. YAML
+validated with js-yaml. The workflow lives on `init` — the default branch
+`master` is a stale stub, so the Run-workflow branch dropdown must select
+`init` (documented in the workflow header comment + README). Private-repo
+cost note: macOS minutes bill ×10; a cold run is ~30–50 min wall time. No
+`target/` cache yet (it would carry the multi-hundred-MB bundle/ output) —
+only the cargo registry and npm are cached.
 
 **mpv bundled into the macOS app (2026-12-27, user follow-up «добавь mpv в
 бандл»):** `scripts/build-mac.sh` now stages mpv into

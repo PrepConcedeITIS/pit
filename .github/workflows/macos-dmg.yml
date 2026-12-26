@@ -1,0 +1,54 @@
+name: macOS DMG (manual)
+
+# Manual-only build of a plug-and-play macOS DMG: The Pit.app with mpv and
+# every dylib dependency bundled inside (scripts/build-mac.sh stages them
+# from Homebrew, rewrites the references and ad-hoc signs everything).
+# Runs on an Apple Silicon runner, so the DMG is arm64.
+#
+# Private-repo note: macOS runner minutes are billed at 10x — a full cold
+# build is roughly 30-50 minutes of wall time.
+#
+# The workflow lives on the `init` branch; when starting it manually, pick
+# `init` in the branch dropdown (the default branch `master` is a stale stub).
+on:
+  workflow_dispatch:
+
+jobs:
+  dmg:
+    runs-on: macos-latest # Apple Silicon (arm64)
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Install mpv (bundling source)
+        run: brew install mpv
+
+      - name: Build .app + .dmg (mpv bundled)
+        run: ./scripts/build-mac.sh
+
+      - name: Summary
+        run: ls -lh src-tauri/target/release/bundle/dmg/*.dmg >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: thepit-macos-arm64
+          path: src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14

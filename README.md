@@ -45,6 +45,18 @@ DMG не подписан: при первом запуске macOS может �
 правый клик по «The Pit.app» → «Открыть», либо
 `xattr -dr com.apple.quarantine "/Applications/The Pit.app"`.
 
+## CI: ручная сборка macOS DMG
+
+`.github/workflows/macos-dmg.yml` — GitHub Action **только с ручным запуском**:
+вкладка Actions → «macOS DMG (manual)» → в выпадающем списке веток выбрать
+**`init`** → «Run workflow». Сборка идёт на Apple Silicon-раннере: ставится
+mpv из Homebrew, затем выполняется `scripts/build-mac.sh` (mpv со всеми
+зависимостями вкладывается в бандл) и DMG публикуется артефактом
+`thepit-macos-arm64` (хранится 14 дней). Нюансы: workflow лежит на ветке
+`init` (дефолтная `master` — старый стаб, поэтому ветку нужно выбрать
+вручную); репо приватный, а macOS-минуты тарифицируются ×10 — холодная
+сборка занимает примерно 30–50 минут.
+
 ## Разработка
 
 ```sh
