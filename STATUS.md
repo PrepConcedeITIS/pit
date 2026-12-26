@@ -1,9 +1,27 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (CI iteration: rpath resolution + bash 3.2 — first entry below). Repo HEAD:
-`6c685eb`; the desktop work is tracked in git now, and this session's
-`midi-mixer-thepit` directory rename is staged but uncommitted.
+Last updated: 2026-12-27 (CI iteration: mac.rs E0133 fix — first entry below). Repo HEAD:
+`347be5d` on `master`.
+
+**Third CI run — mpv staging fully green, mac.rs E0133 (2026-12-27, run
+52025460421 on 4e63bbc):** the rpath fix worked — staging completed end to
+end (smoke test printed `mpv v0.42.0`), frontend typecheck+vitest passed,
+cargo got all the way to compiling `thepit-desktop` itself and then failed
+with 6×`error[E0133]: use of extern static` in `src/media_keys/mac.rs`
+lines 138–143: the `MPMediaItemProperty*` / `MPNowPlayingInfoProperty*`
+keys (extern statics) were read in the `keys` array inside the safe `update()`
+fn. Plus 2×`unused_unsafe` warnings: inner `unsafe` blocks in the seek
+handler closure (mac.rs 90–91) were lexically nested under `init()`'s
+`unsafe` block. Fixes in `347be5d`: the `keys` array is wrapped in
+`unsafe { [...] }`; the redundant inner `unsafe` keywords in the closure are
+removed (Rust's unsafe checking is lexical, the outer block covers them).
+The log showed exactly 6 errors + 2 warnings and nothing else for
+thepit-desktop, so the lib should now compile; the remaining steps (tauri
+bundle + DMG) are standard on the runner. NOTE: one earlier "commit 497e59c
++ push" in this session reported success but never landed (reflog, ls-remote
+and the GitHub API all disagreed) — every push is now verified with
+`git ls-remote` + the check-runs API before being reported.
 
 **Second CI failure — @rpath references + bash 3.2 arithmetic (2026-12-27,
 run 52023588704 on 86c6178, logs read autonomously via the CI-monitor
