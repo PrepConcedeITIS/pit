@@ -16,10 +16,13 @@
 # MacPorts / PATH / $THEPIT_MPV / --mpv), copies it plus every non-system
 # dylib dependency into src-tauri/resources/mpv/ (flat), rewrites all
 # references to @loader_path/<name> via install_name_tool, re-signs every
-# file ad-hoc (codesign -s -) and smoke-tests it. Tauri then bundles the
-# directory via the existing `resources/mpv/*` glob and the app's resolver
-# finds it inside the .app — the DMG plays out of the box, no mpv needed on
-# the target Mac. Files land in a gitignored directory; nothing is committed.
+# file ad-hoc (codesign -s -) and smoke-tests it. Staging runs in two
+# phases: the dependency traversal never touches the staged copies, all
+# rewrites are recorded and applied afterwards (see stage_mpv). Tauri then
+# bundles the directory via the existing `resources/mpv/*` glob and the
+# app's resolver finds it inside the .app — the DMG plays out of the box,
+# no mpv needed on the target Mac. Files land in a gitignored directory;
+# nothing is committed.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -124,28 +127,40 @@ MPV_BUNDLED=0
 stage_mpv() {
   local src="$1"
   local stage="$ROOT/src-tauri/resources/mpv"
-  local deferred="$ROOT/src-tauri/target/mpv-bundle-deferred.txt"
+  local workdir="$ROOT/src-tauri/target"
+  local rewrites="$workdir/mpv-rewrites.tsv"
+  local map="$workdir/mpv-staged.tsv"
 
-  mkdir -p "$stage" "$(dirname "$deferred")"
+  mkdir -p "$stage" "$workdir"
 
   # Clean anything staged by a previous run (keep the committed .keep).
   find "$stage" -mindepth 1 ! -name '.keep' -exec rm -rf {} + 2>/dev/null || true
+  : > "$rewrites"
+  : > "$map"
 
   say "Staging mpv from: $src"
   cp -f "$src" "$stage/mpv"
   chmod +x "$stage/mpv"
 
-  # BFS over the dylib dependency graph. otool -L prints the file itself on
-  # line 1, then one indented "path (compatibility version ...)" per dep.
+  # Phase 1 — traverse the dependency graph. Queue entries are STAGED
+  # paths; nothing is modified during this phase, so the staged copies are
+  # still byte-identical to their brew sources and `otool -L` sees the
+  # original dependency lists. Every install_name_tool edit is recorded
+  # (tab-separated "staged dependent \t old reference \t basename") and
+  # applied in phase 2. (An earlier single-pass version rewrote staged
+  # copies mid-traversal; the dedupe check then compared a dependency
+  # against its rewritten copy and reported a false "dylib name conflict"
+  # whenever the same dylib was referenced via both the opt/ and the
+  # Cellar/ path — e.g. libavcodec.)
   local -a queue=("$stage/mpv")
   local qi=0
-  : > "$deferred"
-  local file dep base line
+  local file dep base line staged_src
   while (( qi < ${#queue[@]} )); do
     file="${queue[$qi]}"
     qi=$((qi + 1))
 
-    # Each dependency line: leading whitespace + "path (compatibility version ...)".
+    # otool -L prints the file itself on line 1, then one indented
+    # "path (compatibility version ...)" per dependency.
     while IFS= read -r line; do
       dep="${line%% *}"
       [[ -n "$dep" ]] || continue
@@ -153,9 +168,9 @@ stage_mpv() {
 
       case "$dep" in
         @rpath/*|@loader_path/*|@executable_path/*)
-          # Relative references: resolve against the staged tree later,
-          # once we know which dylibs made it into the bundle.
-          printf '%s\n' "$file|$dep|$base" >> "$deferred"
+          # Relative reference: record it; phase 2 resolves it against the
+          # finished flat bundle.
+          printf '%s\t%s\t%s\n' "$file" "$dep" "$base" >> "$rewrites"
           continue
           ;;
       esac
@@ -171,37 +186,42 @@ stage_mpv() {
         *.framework/*)
           die "mpv dependency is a framework bundle: $dep — flat bundling cannot handle it; rebuild with --no-bundle-mpv"
           ;;
-        esac
+      esac
 
       if [[ -e "$stage/$base" ]]; then
-        cmp -s "$dep" "$stage/$base" ||
-          die "dylib name conflict in bundle: $base (from $dep)"
+        # Already staged: the recorded brew source must be the same file
+        # (compare against the untouched source, never the rewritten copy).
+        staged_src="$(awk -F'\t' -v b="$base" '$1 == b { print $2; exit }' "$map")"
+        [[ -n "$staged_src" ]] || die "internal error: $base staged without a recorded source"
+        cmp -s "$dep" "$staged_src" ||
+          die "dylib name conflict in bundle: $base ($dep vs $staged_src)"
       else
         cp "$dep" "$stage/$base"
+        printf '%s\t%s\n' "$base" "$dep" >> "$map"
         queue+=("$stage/$base")
       fi
-      # Always rewrite this file's reference — even when the dylib was
-      # already staged for an earlier dependent.
-      install_name_tool -change "$dep" "@loader_path/$base" "$file"
+      # Record the rewrite for this file (deduped with sort -u in phase 2 —
+      # the same dylib can be referenced via several paths).
+      printf '%s\t%s\t%s\n' "$file" "$dep" "$base" >> "$rewrites"
     done < <(otool -L "$file" | tail -n +2 | sed -e 's/^[[:space:]]*//' -e 's/ (compatibility version.*$//')
   done
 
-  # Deferred relative references: rewrite when the basename is bundled,
-  # otherwise fail loudly (they would break on a machine without the source).
-  if [[ -s "$deferred" ]]; then
-    local dfile ddep dbase
-    while IFS='|' read -r dfile ddep dbase; do
-      [[ -n "$dfile" ]] || continue
-      if [[ -e "$stage/$dbase" ]]; then
-        install_name_tool -change "$ddep" "@loader_path/$dbase" "$dfile"
-        continue
-      fi
-      die "unresolvable relative dylib reference: $ddep (in $(basename "$dfile")) — flat bundling cannot handle it; rebuild with --no-bundle-mpv"
-    done < "$deferred"
-  fi
+  # Phase 2 — apply every recorded rewrite exactly once. Relative
+  # references resolve against the finished flat bundle; anything
+  # unresolvable would break on a machine without Homebrew, so fail loudly.
+  say "Rewriting dylib references"
+  local rf rd rb
+  while IFS=$'\t' read -r rf rd rb; do
+    [[ -n "$rf" ]] || continue
+    [[ -e "$stage/$rb" ]] ||
+      die "unresolvable relative dylib reference: $rd (in $(basename "$rf")) — flat bundling cannot handle it; rebuild with --no-bundle-mpv"
+    [[ "$rd" == "@loader_path/$rb" ]] && continue
+    install_name_tool -change "$rd" "@loader_path/$rb" "$rf"
+  done < <(sort -u "$rewrites")
 
-  # Set install IDs + ad-hoc sign every staged file (install_name_tool
-  # invalidates existing signatures; arm64 needs at least ad-hoc ones).
+  # Phase 3 — set install IDs + ad-hoc sign every staged file
+  # (install_name_tool invalidates existing signatures; arm64 needs at
+  # least ad-hoc ones).
   local f b
   for f in "$stage"/*; do
     b="${f##*/}"
@@ -211,8 +231,8 @@ stage_mpv() {
   done
   codesign --force --sign - "$stage/mpv"
 
-  # Nothing may still point at Homebrew/MacPorts paths — those would load
-  # on the build machine but break on the friend's Mac.
+  # Phase 4 — nothing may still point at Homebrew/MacPorts paths: those
+  # would load on the build machine but break on a friend's Mac.
   local deps
   for f in "$stage"/*; do
     b="${f##*/}"
@@ -223,7 +243,7 @@ stage_mpv() {
     fi
   done
 
-  # Smoke test: the staged tree must actually run.
+  # Phase 5 — smoke test: the staged tree must actually run.
   local version_out
   if ! version_out="$("$stage/mpv" --version 2>&1)"; then
     printf '%s\n' "$version_out"

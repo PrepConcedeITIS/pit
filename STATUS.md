@@ -1,9 +1,30 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (macOS build prep + mpv bundling + manual CI — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (CI on master + staging fix — first entry below). Repo HEAD:
 `6c685eb`; the desktop work is tracked in git now, and this session's
 `midi-mixer-thepit` directory rename is staged but uncommitted.
+
+**CI moved to master + mpv-staging false-conflict fix (2026-12-27, user ran
+the workflow):** the user made the repo public (standard macOS runner minutes
+are free there), merged `init` into `master` (squash, PR #1 «Init») and ran
+the workflow manually from `master` (run 52022643550) — it failed in mpv
+staging with `dylib name conflict: libavcodec.63.dylib`, a false positive.
+Root cause: the single-pass BFS compared each dependency against the
+already-staged copy with `cmp`, but staged copies had already been rewritten
+by install_name_tool while their own dependencies were being traversed, so
+the bytes differed; ffmpeg libraries are referenced via both the `opt/` and
+the `Cellar/` paths, so the clash was guaranteed (the install_name_tool
+“invalidates the code signature” warnings in the log are expected noise —
+phase 3 re-signs everything afterwards). Fix: two-phase staging — phase 1
+traverses the graph without touching staged copies (queue holds staged
+paths; dedupe compares the dependency against the recorded untouched brew
+source in a TSV map), every install_name_tool edit is recorded (TSV,
+`sort -u`-deduped, no-op `@loader_path` self-references skipped) and applied
+in phase 2; the sign / leftover-scan / smoke-test phases are unchanged. The
+workflow (renamed «macOS DMG») now also auto-runs on every push to `master`
+besides workflow_dispatch, timeout 90 → 120 min. Per user instruction, work
+continues on `master`; the stale `init` branch is left as is.
 
 **Manual macOS DMG workflow (2026-12-27, user request «add github action with
 manual start … plug and play dmg»):** new `.github/workflows/macos-dmg.yml`

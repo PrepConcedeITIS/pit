@@ -1,22 +1,22 @@
-name: macOS DMG (manual)
+name: macOS DMG
 
-# Manual-only build of a plug-and-play macOS DMG: The Pit.app with mpv and
-# every dylib dependency bundled inside (scripts/build-mac.sh stages them
-# from Homebrew, rewrites the references and ad-hoc signs everything).
+# Builds a plug-and-play macOS DMG: The Pit.app with mpv and every dylib
+# dependency bundled inside (scripts/build-mac.sh stages them from
+# Homebrew, rewrites the references and ad-hoc signs everything).
 # Runs on an Apple Silicon runner, so the DMG is arm64.
 #
-# Private-repo note: macOS runner minutes are billed at 10x — a full cold
-# build is roughly 30-50 minutes of wall time.
-#
-# The workflow lives on the `init` branch; when starting it manually, pick
-# `init` in the branch dropdown (the default branch `master` is a stale stub).
+# Triggers: automatically on every push to master, plus manual
+# workflow_dispatch. The repo is public — standard macOS runner minutes
+# are free there (a cold build is ~30-50 minutes of wall time).
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
 
 jobs:
   dmg:
     runs-on: macos-latest # Apple Silicon (arm64)
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v4
