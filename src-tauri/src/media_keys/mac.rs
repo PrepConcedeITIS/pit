@@ -131,17 +131,17 @@ impl MediaControl {
             unsafe { Retained::cast_unchecked::<AnyObject>(elapsed) },
             unsafe { Retained::cast_unchecked::<AnyObject>(rate) },
         ];
-        let object_refs: Vec<&AnyObject> = objects.iter().map(|obj| obj.as_ref()).collect();
-        let keys: [&'static NSString; 6] = unsafe {
-            [
-                MPMediaItemPropertyTitle,
-                MPMediaItemPropertyArtist,
-                MPMediaItemPropertyAlbumTitle,
-                MPMediaItemPropertyPlaybackDuration,
-                MPNowPlayingInfoPropertyElapsedPlaybackTime,
-                MPNowPlayingInfoPropertyPlaybackRate,
-            ]
-        };
+        // `AnyObject` itself implements no `AsRef`, so the `Retained<T>: AsRef`
+        // forwarding impl does not apply — go through `Deref` instead.
+        let object_refs: Vec<&AnyObject> = objects.iter().map(|obj| &**obj).collect();
+        let keys: [&'static NSString; 6] = [
+            MPMediaItemPropertyTitle,
+            MPMediaItemPropertyArtist,
+            MPMediaItemPropertyAlbumTitle,
+            MPMediaItemPropertyPlaybackDuration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime,
+            MPNowPlayingInfoPropertyPlaybackRate,
+        ];
         let dict = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &object_refs);
         unsafe {
             center.setNowPlayingInfo(Some(&dict));

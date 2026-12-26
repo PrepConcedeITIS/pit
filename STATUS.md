@@ -1,9 +1,41 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-24 (project rename — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (macOS build prep — first entry below). Repo HEAD:
 `6c685eb`; the desktop work is tracked in git now, and this session's
 `midi-mixer-thepit` directory rename is staged but uncommitted.
+
+**macOS build prep (2026-12-27, user request: build for an Apple M2 Mac on
+their own machine):** new `scripts/build-mac.sh` — checks Xcode CLT, rustc
+>= 1.92, Node >= 20.19||>= 22.12 (Vite 8 engines), runs `npm ci`, typecheck +
+vitest (skippable with `--skip-tests`), `npm run tauri build`, lists the
+`.app`/`.dmg` artifacts and warns about mpv + Gatekeeper; companion
+`README.md` (new, Russian) documents prerequisites and the dev loop.
+Cross-compiling from Windows is impossible, and `cargo check --target
+aarch64-apple-darwin` dies inside `ring` (needs a darwin C cross-compiler),
+so `media_keys/mac.rs` was verified **statically** against the vendored
+sources in the cargo registry (objc2 0.6.5, objc2-foundation 0.3.2,
+objc2-media-player 0.3.2 — default features cover every class/constant used,
+block2 0.6.2): `sharedCommandCenter`/`defaultCenter` return `Retained<_>`,
+all command accessors return `Retained<MPRemoteCommand>`,
+`addTargetWithHandler` takes `&DynBlock<dyn Fn(NonNull<MPRemoteCommandEvent>)
+-> MPRemoteCommandHandlerStatus>` and `RcBlock` derefs to `Block`/`DynBlock`
+(`DynBlock<F> = Block<F>` alias); `NonNull<T: RefEncode>: Encode` so
+`EncodeArgument` holds; `MPRemoteCommandHandlerStatus::Success` and
+`MPNowPlayingPlaybackState::{Playing,Paused,Stopped}` are associated consts;
+`NSDictionary::from_slices` bounds hold for `NSString` keys
+(`NSCopying` + `CopyingHelper<Result=NSString>` in generated/NSString.rs);
+`NSNumber::new_f64` exists (number.rs) with `NSNumber` living in
+generated/NSValue.rs behind the already-enabled `NSValue` feature. **One real
+bug found and fixed:** `objects.iter().map(|obj| obj.as_ref())` cannot
+compile — `Retained<AnyObject>: AsRef<U>` forwards to `AnyObject: AsRef<U>`
+and `AnyObject` implements no `AsRef`; replaced with `&**obj` (Deref). Also
+removed a no-op `unsafe` around the static keys array (`unused_unsafe`).
+`tauri.conf.json` `minimumSystemVersion` 10.15 → **11.0** (Apple Silicon
+floor; the M2 build is arm64-only). mpv is NOT bundled on macOS
+(`resources/mpv/*` is gitignored, only `.keep` is committed; the resolver
+falls back to PATH → `/opt/homebrew/bin/mpv`), so playback needs
+`brew install mpv`. First real compile still pending on the Mac.
 
 **Project rename: PceMusic → The Pit / «Яма» (2026-12-24, user request):**
 the desktop client is now **The Pit** (English UI) / **«Яма»** (Russian UI).
@@ -759,7 +791,10 @@ on PATH and `npm.cmd` (PowerShell execution policy blocks `npm.ps1`).
    block2 0.6). macOS needs at least `cargo check --target aarch64-apple-darwin`
    on a Mac; Linux via CI. `objc2-foundation` features currently
    `["NSDictionary","NSObject","NSString","NSValue"]` — confirm nothing needs
-   `NSData`.
+   `NSData`. *(2026-12-27 update: `mac.rs` statically verified against the
+   vendored objc2 sources — one `AsRef` bug found and fixed, see top entry;
+   `NSData` is not used. Still never actually compiled — `scripts/build-mac.sh`
+   is the first real gate on the user's M2 Mac.)*
 2. ~~**i18n**: `playback.*` error keys not in `en.ts`/`ru.ts`~~ — all keys
    added to both dicts (`playback.*`, `auth.required`, `error.offline`,
    `boot.starting`, `list.title`); `t()` falls back to the raw message for
