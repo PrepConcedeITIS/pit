@@ -197,7 +197,7 @@ impl MpvEngine {
             ))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             // CREATE_NO_WINDOW: do not flash a console window for mpv.
@@ -206,6 +206,26 @@ impl MpvEngine {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("mpv_spawn: {e}"))?;
+        // Mirror mpv's stderr into the app log. Startup failures (dyld symbol
+        // errors, missing/incompatible libraries, signature problems) are
+        // printed there before mpv's own logging starts; with the pipe nulled
+        // the only trace in thepit.log was `mpv_exited: signal: ...`, which
+        // hid the real cause (2026-12-27: libplacebo built for a newer macOS
+        // referenced a libc++ symbol the user's system did not have). The
+        // logger redacts anything that looks like a Bearer token.
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(async move {
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        let capped: String = line.chars().take(2000).collect();
+                        crate::logging::warn("mpv", &capped);
+                    }
+                }
+            });
+        }
         // Bind mpv's lifetime to the main process: on Windows the child joins
         // a KILL_ON_JOB_CLOSE job, so the OS terminates it when this process
         // exits — gracefully, on crash, or under a force-kill. (Elsewhere

@@ -340,6 +340,29 @@ stage_mpv() {
   fi
   printf '%s\n' "$version_out"
 
+  # Diagnostic: the oldest LC_BUILD_VERSION target among the staged dylibs.
+  # Homebrew bottles are compiled for the build machine's macOS version, and
+  # dyld refuses libraries whose symbols are missing on an older system
+  # (2026-12-27: a macOS-26 runner produced a DMG whose libplacebo referenced
+  # a libc++ symbol absent on the user's older macOS — mpv died with SIGABRT
+  # at spawn). Printing the oldest target makes the DMG's real minimum macOS
+  # visible in the CI log instead of being discovered on a friend's Mac.
+  local oldest minos
+  oldest=""
+  for f in "$stage"/*; do
+    b="${f##*/}"
+    [[ "$b" == ".keep" || "$b" == "mpv" ]] && continue
+    minos="$(vtool -show-builds "$f" 2>/dev/null | awk '/minos/{print $2; exit}')"
+    [[ -n "$minos" ]] || continue
+    if [[ -z "$oldest" ]] || ! version_ge "$minos" "$oldest"; then
+      oldest="$minos"
+    fi
+  done
+  if [[ -n "$oldest" ]]; then
+    say "Bundled dylibs: oldest build target macOS $oldest"
+    echo "The DMG needs macOS >= $oldest (brew bottles target the build machine's OS)."
+  fi
+
   MPV_BUNDLED=1
 }
 
