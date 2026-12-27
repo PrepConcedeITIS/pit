@@ -15,7 +15,15 @@ on:
 
 jobs:
   dmg:
-    runs-on: macos-latest # Apple Silicon (arm64)
+    # Pinned to macOS 15 (Sequoia, arm64) — deliberately NOT macos-latest.
+    # Homebrew bottles are compiled for the runner's OS version, and dyld
+    # aborts libraries whose symbols are missing on an older system: a
+    # macos-latest (26) build produced a DMG whose libplacebo referenced a
+    # libc++ symbol absent on macOS 15 (mpv died with SIGABRT at spawn,
+    # 2026-12-27). macos-15 bottles target the 15 SDK and run on 15 and any
+    # newer macOS (system symbols are only added, never removed). scripts/
+    # build-mac.sh prints the oldest bundled build target in the CI log.
+    runs-on: macos-15 # Apple Silicon (arm64), macOS 15 SDK
     timeout-minutes: 120
     steps:
       - name: Checkout

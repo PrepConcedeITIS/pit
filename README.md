@@ -41,9 +41,11 @@ dylib-зависимости в `src-tauri/resources/mpv/` (плоско), пе�
 Артефакты: `src-tauri/target/release/bundle/dmg/*.dmg` и
 `src-tauri/target/release/bundle/macos/*.app`.
 
-DMG не подписан: при первом запуске macOS может не открыть приложение —
-правый клик по «The Pit.app» → «Открыть», либо
-`xattr -dr com.apple.quarantine "/Applications/The Pit.app"`.
+DMG не подписан: при первом запуске macOS может не открыть приложение.
+Самый надёжный способ — снять карантин:
+`xattr -dr com.apple.quarantine "/Applications/The Pit.app"`
+(на macOS 15+ правый клик → «Открыть» уже не работает; альтернатива —
+Системные настройки → Конфиденциальность и безопасность → «Открыть всё равно»).
 
 ## CI: сборка macOS DMG
 
@@ -54,6 +56,13 @@ Silicon-раннере: ставится mpv из Homebrew, затем выпо�
 `scripts/build-mac.sh` (mpv со всеми зависимостями вкладывается в бандл),
 и DMG публикуется артефактом `thepit-macos-arm64` (хранится 14 дней).
 Холодная сборка занимает примерно 30–50 минут.
+
+Раннер запинен на `macos-15`: бутылки Homebrew компилируются под версию ОС
+раннера, и на более старых macOS dyld роняет mpv при старте (SIGABRT,
+«symbol not found»). Бандл mpv поэтому требует **macOS ≥ 15**; на новых
+системах работает (символы только добавляются). `scripts/build-mac.sh` печатает
+самый старый build target среди bundled-библиотек в CI-логе, а stderr mpv
+зеркалится в лог приложения (`thepit.log`, target `mpv`).
 
 ## Разработка
 

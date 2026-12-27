@@ -1,8 +1,30 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (first successful DMG + Gatekeeper outcome — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (playback SIGABRT → runner pinned to macos-15 — first entry below). Repo HEAD:
 the commit below on `master`.
+
+**First real playback died — brew bottles too new for the user's macOS
+(2026-12-27, user's M2 on macOS 15.6.1):** starting a track showed
+«Connection lost — reconnecting…» and then gave up: the app log carried
+`mpv_load_failed: mpv_exited: signal: 6 (SIGABRT)` — mpv aborted at spawn
+before creating its IPC socket, and the cause was invisible because the
+engine ran mpv with stderr nulled. Running the bundled mpv in Terminal
+revealed it: `dyld: Symbol not found:
+std::__1::__from_chars_floating_point<double> … Referenced from:
+libplacebo.387.dylib (built for macOS 26.0 which is newer than running OS)
+Expected in: /usr/lib/libc++.1.dylib`. The macos-latest runner is on macOS
+26 and its bottles reference libc++ symbols missing on 15.x. Fixes:
+(1) workflow pinned to `runs-on: macos-15` (Sequoia arm64 — its bottles
+target the 15 SDK and run on 15+, symbols are only added over time);
+(2) `mpv.rs` now mirrors mpv's stderr into `thepit.log` (target `mpv`,
+Bearer-redacted) so startup failures are self-diagnosing from Settings →
+Logs; (3) `build-mac.sh` prints the oldest LC_BUILD_VERSION target among
+staged dylibs (vtool) — the DMG's real minimum macOS now shows in the CI
+log; (4) README: Gatekeeper note corrected for macOS 15+ (right-click →
+Open no longer works; xattr / System Settings) + the mpv ≥ 15 requirement.
+Diagnostics landed as d47aa5a (41/41 cargo tests green, bash -n clean);
+runner pin + docs on top.
 
 **DMG delivered; first launch hit the Gatekeeper wall (2026-12-27, run
 52027890108 on 347be5d = SUCCESS in 13.8 min):** the arm64 DMG (34.7 MB,
