@@ -72,12 +72,22 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $url = "https://sourceforge.net/projects/mpv-player-windows/files/64bit/mpv-x86_64-20261108-git-55d3feb45c.7z/download"
-          $expected = "465FAAFBF90527421CCC304870F02E59F3F47D3361A6F526EF95F40F8F2C2459"
+          $expectedHash = "465FAAFBF90527421CCC304870F02E59F3F47D3361A6F526EF95F40F8F2C2459"
+          $expectedSize = 34145102
           $archive = Join-Path $env:RUNNER_TEMP "mpv.7z"
-          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+          # SourceForge serves an HTML interstitial (~137 KB) to PowerShell-
+          # and browser-style user agents — run 52164606273 hashed the
+          # interstitial instead of the archive. curl's default UA gets the
+          # file directly, so download with curl.exe (built into the image).
+          curl.exe -fsSL --retry 3 --retry-delay 2 -o $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "curl failed to download the mpv archive (exit $LASTEXITCODE)" }
+          $size = (Get-Item $archive).Length
+          if ($size -ne $expectedSize) {
+            throw "mpv archive size mismatch: expected $expectedSize, got $size (SourceForge interstitial?)"
+          }
           $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
-          if ($hash -ne $expected) { throw "mpv archive hash mismatch: expected $expected, got $hash" }
-          Write-Host "mpv archive SHA256 verified: $hash"
+          if ($hash -ne $expectedHash) { throw "mpv archive hash mismatch: expected $expectedHash, got $hash" }
+          Write-Host "mpv archive verified: size=$size SHA256=$hash"
           $extract = Join-Path $env:RUNNER_TEMP "mpv-src"
           7z x $archive "-o$extract" -y | Out-Null
           $exe = Get-ChildItem -Recurse -Filter mpv.exe $extract | Select-Object -First 1

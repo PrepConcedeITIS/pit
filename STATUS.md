@@ -1,8 +1,20 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (Windows pipeline + in-app update check — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (first Windows run: SourceForge interstitial — fixed — first entry below). Repo HEAD:
 the commit below on `master`.
+
+**First Windows run: SourceForge interstitial hashed instead of the archive
+(2026-12-27, run 52164606273 on 468d408):** the pinned mpv download failed
+the SHA256 gate — the runner's `Invoke-WebRequest` (PowerShell-style UA)
+got SourceForge's ~137 KB HTML interstitial instead of the 34.1 MB archive.
+Verified locally from three angles: curl's default UA gets the real file
+(34145102 bytes, hash 465FAAFB…2459), while PowerShell-style and browser
+UAs get the interstitial. Fix: the workflow downloads with `curl.exe`
+(built into the Windows image) with `--retry 3`, then checks the exact size
+(34145102 bytes) AND the SHA256 before unpacking — a size mismatch names
+the interstitial explicitly. The macos run for 468d408 (52164606253) was
+still in progress when the fix landed.
 
 **Windows build pipeline + in-app update check (2026-12-27, user request):**
 (1) New `.github/workflows/windows-installer.yml` — x64 NSIS+MSI build with
