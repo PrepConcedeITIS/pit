@@ -1,8 +1,36 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (macos-15 pin run died in the new diagnostic — fixed — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (playback works end-to-end on the user's M2 — first entry below). Repo HEAD:
 the commit below on `master`.
+
+**Playback works end-to-end (2026-12-27, user's M2, macOS 15.6.1):** after
+installing the macos-15 build (run 52032378397 attempt 2 — attempt 1 was
+cancelled by a GitHub runner-allocation incident, not by us; artifact
+thepit-macos-arm64, 35.2 MB) and clearing the quarantine attribute, the app
+plays: the SDK-15 mpv bundle loads (the SIGABRT / libplacebo-libc++
+mismatch is gone — the macos-15 runner's brew bottles are compiled against
+the 15 SDK), the stream comes from the server and the engine runs. The CI
+diagnostic confirmed the story from the log — but printed "needs macOS >=
+11.0": it reported LC_BUILD_VERSION **minos** (brew's arm64 floor, 11.0
+for every bottle), while the binding constraint is the **SDK** version the
+bottles were compiled against (the 26-SDK build broke 15.6.1 via missing
+libc++ symbols). The diagnostic now extracts minos+sdk in one otool pass
+per dylib and phrases the requirement off the newest SDK ("needs macOS >=
+<newest sdk>"); synthetic-tested (oldest/newest tracking, missing
+LC_BUILD_VERSION, set -e survival) and bash -n clean.
+
+Open friction (user asked to eliminate it): the browser-downloaded DMG
+still carries com.apple.quarantine and Gatekeeper blocks the unsigned /
+un-notarized app on macOS 15+ (right-click → Open was removed), so the
+first launch needs `xattr -dr com.apple.quarantine` (or System Settings →
+Privacy & Security → Open Anyway). The only real fix is Developer ID
+signing + notarization + stapling in CI — requires a paid Apple Developer
+Program account ($99/yr). Awaiting the user's decision; if they have an
+account, the CI wiring is: .p12 Developer ID Application cert + password,
+app-specific password (or App Store Connect API key) + team id as repo
+secrets, Tauri's APPLE_* env vars (or manual codesign + xcrun notarytool +
+stapler) between the .app and the .dmg steps.
 
 **macos-15 pin run died silently in the new diagnostic (2026-12-27, run
 52031708803 on f7dee4e):** the SIGABRT root cause was confirmed from the

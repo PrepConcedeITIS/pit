@@ -340,13 +340,15 @@ stage_mpv() {
   fi
   printf '%s\n' "$version_out"
 
-  # Diagnostic: the oldest LC_BUILD_VERSION target among the staged dylibs.
-  # Homebrew bottles are compiled for the build machine's macOS version, and
-  # dyld refuses libraries whose symbols are missing on an older system
-  # (2026-12-27: a macOS-26 runner produced a DMG whose libplacebo referenced
-  # a libc++ symbol absent on the user's older macOS — mpv died with SIGABRT
-  # at spawn). Printing the oldest target makes the DMG's real minimum macOS
-  # visible in the CI log instead of being discovered on a friend's Mac.
+  # Diagnostic: LC_BUILD_VERSION numbers of the staged dylibs. Homebrew
+  # bottles are compiled against the build machine's SDK, and dyld aborts
+  # libraries whose symbols are missing on the running system (2026-12-27:
+  # a macOS-26 runner produced a DMG whose libplacebo referenced a libc++
+  # symbol absent on macOS 15 — mpv died with SIGABRT at spawn). The
+  # binding constraint is the NEWEST SDK (the symbols it exposed at
+  # compile time), not the per-dylib minos floor (brew's arm64 bottles all
+  # report minos 11.0 — run 52032378397 printed "needs macOS >= 11.0",
+  # which was misleading). Print both; phrase the requirement off the SDK.
   #
   # Hardening (run 52031708803): the first version used `vtool -show-builds`
   # in a plain assignment under `set -euo pipefail`; when vtool failed on the
@@ -354,20 +356,29 @@ stage_mpv() {
   # shell died with exit 1 and NO message (stderr was /dev/null'd). Now it
   # uses otool (already a script dependency) and the pipeline is `|| true`,
   # so a dylib without LC_BUILD_VERSION can never kill the build.
-  local oldest minos
-  oldest=""
+  local oldest_minos newest_sdk minos sdk pair
+  oldest_minos=""
+  newest_sdk=""
   for f in "$stage"/*; do
     b="${f##*/}"
     [[ "$b" == ".keep" || "$b" == "mpv" ]] && continue
-    minos="$(otool -l "$f" 2>/dev/null | awk '/cmd LC_BUILD_VERSION/{s=1; next} s && /minos/{print $2; exit}' || true)"
-    [[ -n "$minos" ]] || continue
-    if [[ -z "$oldest" ]] || ! version_ge "$minos" "$oldest"; then
-      oldest="$minos"
+    # One otool pass per file: minos and sdk of the first LC_BUILD_VERSION.
+    pair="$(otool -l "$f" 2>/dev/null | awk '/cmd LC_BUILD_VERSION/{s=1; next} s && /minos/{m=$2} s && /sdk/{print m" "$2; exit}' || true)"
+    [[ -n "$pair" ]] || continue
+    minos="${pair%% *}"
+    sdk="${pair##* }"
+    if [[ -z "$oldest_minos" ]] || ! version_ge "$minos" "$oldest_minos"; then
+      oldest_minos="$minos"
+    fi
+    if [[ -z "$newest_sdk" ]] || version_ge "$sdk" "$newest_sdk"; then
+      newest_sdk="$sdk"
     fi
   done
-  if [[ -n "$oldest" ]]; then
-    say "Bundled dylibs: oldest build target macOS $oldest"
-    echo "The DMG needs macOS >= $oldest (brew bottles target the build machine's OS)."
+  if [[ -n "$newest_sdk" ]]; then
+    say "Bundled dylibs: oldest minos macOS $oldest_minos, newest SDK macOS $newest_sdk"
+    echo "The DMG needs macOS >= $newest_sdk: brew bottles are compiled against the"
+    echo "build machine's SDK, and the symbols it exposes are missing on older"
+    echo "systems (minos is only the loader floor; brew's arm64 bottles report 11.0)."
   fi
 
   MPV_BUNDLED=1
