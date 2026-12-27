@@ -1,8 +1,30 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (playback works end-to-end on the user's M2 — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (quarantine-free install path — first entry below). Repo HEAD:
 the commit below on `master`.
+
+**Quarantine-free install path (2026-12-27, after playback worked and the
+user ruled out an Apple Developer account):** without Developer ID +
+notarization the browser-download path can never skip Gatekeeper (Apple
+policy — a browser-downloaded .app carries com.apple.quarantine and is
+blocked). But the flag is applied by the downloading app: curl downloads
+carry none, and Gatekeeper only evaluates quarantined files — so a
+terminal install opens without `xattr`. Added: (1) workflow step publishing
+each master build as a rolling GitHub release tagged `nightly` (gh CLI,
+delete+recreate, DMG asset; `permissions: contents: write` added — if the
+repo's default token permissions are read-only this step 403s until
+Settings → Actions → General → Workflow permissions allows read-write);
+(2) `scripts/install-mac.sh` — curls the nightly DMG, mounts it, replaces
+/Applications/The Pit.app (bash 3.2; `|| true` on the URL-extraction
+pipeline so `set -e` shows the friendly error instead of dying silently);
+(3) README: the recommended one-liner `curl … install-mac.sh | bash`, the
+browser-path xattr note reworded, nightly-release mention, and the
+diagnostic wording fixed (minos + newest SDK — the previous line printed
+the misleading "needs macOS >= 11.0" minos floor; real constraint is the
+SDK the bottles were compiled against). The CI run queued for the
+diagnostic commit (52145162801) verifies the otool diagnostic; this commit
+adds the release step on top.
 
 **Playback works end-to-end (2026-12-27, user's M2, macOS 15.6.1):** after
 installing the macos-15 build (run 52032378397 attempt 2 — attempt 1 was

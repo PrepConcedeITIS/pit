@@ -13,6 +13,13 @@ on:
     branches: [master]
   workflow_dispatch:
 
+# contents:write is needed for the nightly-release step (gh release
+# create/delete). If the repository's default GITHUB_TOKEN permissions are
+# read-only (Settings → Actions → General → Workflow permissions), this step
+# 403s until that setting allows read-write.
+permissions:
+  contents: write
+
 jobs:
   dmg:
     # Pinned to macOS 15 (Sequoia, arm64) — deliberately NOT macos-latest.
@@ -60,3 +67,19 @@ jobs:
           path: src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
+
+      # Rolling `nightly` release: the same DMG at a stable URL, so
+      # scripts/install-mac.sh can fetch it with curl (terminal downloads
+      # carry no com.apple.quarantine — the app then opens without the
+      # xattr step; see README).
+      - name: Publish nightly release (rolling tag)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          DMG="$(ls src-tauri/target/release/bundle/dmg/*.dmg | head -1)"
+          gh release delete nightly --cleanup-tag -y >/dev/null 2>&1 || true
+          gh release create nightly "$DMG" \
+            --prerelease \
+            --title "Nightly build (arm64)" \
+            --notes "Rolling arm64 DMG from master (commit ${GITHUB_SHA::7}). Install without the quarantine step: curl -fsSL https://raw.githubusercontent.com/PrepConcedeITIS/pit/master/scripts/install-mac.sh | bash"
