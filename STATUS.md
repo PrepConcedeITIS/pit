@@ -1,8 +1,28 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (playback SIGABRT → runner pinned to macos-15 — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (macos-15 pin run died in the new diagnostic — fixed — first entry below). Repo HEAD:
 the commit below on `master`.
+
+**macos-15 pin run died silently in the new diagnostic (2026-12-27, run
+52031708803 on f7dee4e):** the SIGABRT root cause was confirmed from the
+user's M2 (macOS 15.6.1) terminal: `dyld: Symbol not found:
+std::__1::__from_chars_floating_point<double> … Referenced from:
+libplacebo.387.dylib (built for macOS 26.0 which is newer than running OS)
+Expected in: /usr/lib/libc++.1.dylib` — the macos-latest runner is on
+macOS 26 and its bottles reference libc++ symbols missing on 15.x, so the
+workflow is pinned to `runs-on: macos-15` (Sequoia bottles target the 15
+SDK and run on 15+). But the first macos-15 run failed 83 s in — exit 1
+with NO message, right after the mpv smoke test (mpv v0.42.0 /
+libplacebo v7.387.0 / FFmpeg 9.0.2 printed fine; brew sequoia bottles,
+staging, rewrites and signing were all green): the new "oldest build
+target" diagnostic ran `vtool -show-builds` inside a plain assignment
+under `set -euo pipefail`; when vtool failed on the first dylib the
+command-substitution pipeline returned non-zero and the shell died
+silently (its stderr was /dev/null'd). Fix: the diagnostic now uses
+`otool -l` (already a script dependency) with the pipeline `|| true` —
+verified against synthetic otool output (4/4 cases + set -e survival) and
+`bash -n` clean. The diagnostic can no longer kill a build.
 
 **First real playback died — brew bottles too new for the user's macOS
 (2026-12-27, user's M2 on macOS 15.6.1):** starting a track showed

@@ -347,12 +347,19 @@ stage_mpv() {
   # a libc++ symbol absent on the user's older macOS — mpv died with SIGABRT
   # at spawn). Printing the oldest target makes the DMG's real minimum macOS
   # visible in the CI log instead of being discovered on a friend's Mac.
+  #
+  # Hardening (run 52031708803): the first version used `vtool -show-builds`
+  # in a plain assignment under `set -euo pipefail`; when vtool failed on the
+  # first dylib the command-substitution pipeline returned non-zero and the
+  # shell died with exit 1 and NO message (stderr was /dev/null'd). Now it
+  # uses otool (already a script dependency) and the pipeline is `|| true`,
+  # so a dylib without LC_BUILD_VERSION can never kill the build.
   local oldest minos
   oldest=""
   for f in "$stage"/*; do
     b="${f##*/}"
     [[ "$b" == ".keep" || "$b" == "mpv" ]] && continue
-    minos="$(vtool -show-builds "$f" 2>/dev/null | awk '/minos/{print $2; exit}')"
+    minos="$(otool -l "$f" 2>/dev/null | awk '/cmd LC_BUILD_VERSION/{s=1; next} s && /minos/{print $2; exit}' || true)"
     [[ -n "$minos" ]] || continue
     if [[ -z "$oldest" ]] || ! version_ge "$minos" "$oldest"; then
       oldest="$minos"
