@@ -8,7 +8,7 @@ import { el } from "../components/dom";
 import { modalButton, openModal } from "../components/modal";
 import { toast } from "../components/toast";
 import { recallScroll, rememberScroll } from "../lib/scroll-memory";
-import type { AboutInfo, AppStatus, CloseBehavior, ControlStatusDto, LogsInfo, Settings as SettingsDto } from "../types";
+import type { AboutInfo, AppStatus, CloseBehavior, ControlStatusDto, LogsInfo, Settings as SettingsDto, UpdateInfo } from "../types";
 import { page, type ViewHandle } from "./view";
 
 const LOG_TAIL_BYTES = 256 * 1024;
@@ -100,9 +100,10 @@ export function createSettingsView(callbacks: SettingsCallbacks): ViewHandle {
   const accountCard = el("div", { class: "settings-card" });
   const playbackCard = el("div", { class: "settings-card" });
   const controlCard = el("div", { class: "settings-card" });
+  const updatesCard = el("div", { class: "settings-card" });
   const logsCard = el("div", { class: "settings-card" });
   const aboutCard = el("div", { class: "settings-card" });
-  pageEl.append(accountCard, playbackCard, controlCard, logsCard, aboutCard);
+  pageEl.append(accountCard, playbackCard, controlCard, updatesCard, logsCard, aboutCard);
 
   function renderLogsCard(): void {
     logsCard.replaceChildren(
@@ -190,6 +191,66 @@ export function createSettingsView(callbacks: SettingsCallbacks): ViewHandle {
         modalButton(t("settings.logCopy"), { primary: true, onClick: () => void copyFromModal() }),
       ],
     });
+  }
+
+  function buildText(info: AboutInfo): string {
+    const parts: string[] = [];
+    if (info.build_number > 0) parts.push(`#${info.build_number}`);
+    if (info.build_commit) parts.push(info.build_commit);
+    if (info.build_epoch > 0) {
+      parts.push(new Date(info.build_epoch * 1000).toISOString().slice(0, 10));
+    }
+    return parts.length ? parts.join(" · ") : t("settings.buildDev");
+  }
+
+  function renderUpdatesCard(): void {
+    updatesCard.replaceChildren(
+      el("h2", { text: t("settings.updates") }),
+      el("p", { text: t("settings.updatesDesc") }),
+    );
+    if (about) {
+      const kv = el("dl", { class: "kv" });
+      kv.appendChild(el("dt", { text: t("settings.build") }));
+      kv.appendChild(el("dd", {}, [buildText(about)]));
+      updatesCard.appendChild(kv);
+    }
+    const statusEl = el("p", { class: "muted update-status", text: t("settings.updatesIdle") });
+    let checking = false;
+    const checkBtn = modalButton(t("settings.checkUpdates"), {
+      primary: true,
+      onClick: () => {
+        if (checking) return;
+        checking = true;
+        statusEl.textContent = t("settings.updatesChecking");
+        void (async () => {
+          try {
+            const info: UpdateInfo = await api.checkForUpdates();
+            if (disposed) return;
+            if (info.available) {
+              const label =
+                info.latest_build != null
+                  ? t("settings.updateAvailable", { build: info.latest_build })
+                  : t("settings.updateAvailableNoNumber");
+              const openBtn = modalButton(t("settings.openDownloadPage"), {
+                onClick: () =>
+                  void api.openReleaseUrl(info.release_url).catch((err) =>
+                    toast(errorMessage(err), { error: true }),
+                  ),
+              });
+              statusEl.replaceChildren(document.createTextNode(`${label} `), openBtn);
+            } else {
+              statusEl.textContent = t("settings.updatesUpToDate");
+            }
+          } catch (err) {
+            if (!disposed) statusEl.textContent = errorMessage(err);
+          } finally {
+            checking = false;
+          }
+        })();
+      },
+    });
+    updatesCard.appendChild(el("div", { class: "settings-actions" }, [checkBtn]));
+    updatesCard.appendChild(statusEl);
   }
 
   function controlStatusText(status: ControlStatusDto | null): string {
@@ -364,6 +425,7 @@ export function createSettingsView(callbacks: SettingsCallbacks): ViewHandle {
     }
 
     renderControlCard();
+    renderUpdatesCard();
     renderLogsCard();
   }
 

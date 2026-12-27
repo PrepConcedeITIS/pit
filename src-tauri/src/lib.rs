@@ -158,6 +158,8 @@ pub fn run() {
             commands::logs_info,
             commands::logs_tail,
             commands::open_logs_dir,
+            commands::check_for_updates,
+            commands::open_release_url,
         ]);
 
     builder

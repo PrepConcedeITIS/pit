@@ -19,7 +19,11 @@
 
 param(
   [string]$SourceDir = "",
-  [string]$OutDir = ""
+  [string]$OutDir = "",
+  # CI passes this: the Windows workflow pins the SHA256 of the download
+  # ARCHIVE instead (see .github/workflows/windows-installer.yml), so the
+  # exe hash cannot match the locally pinned value below.
+  [switch]$SkipHashCheck
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,12 +50,16 @@ if (-not (Test-Path $srcExe -PathType Leaf)) {
 }
 
 # --- verify checksum ------------------------------------------------------------
-$hash = (Get-FileHash $srcExe -Algorithm SHA256).Hash
-if ($hash -ne $ExpectedSha256) {
-  Write-Error "SHA256 mismatch for $srcExe`n  expected: $ExpectedSha256`n  actual:   $hash`nRefusing to bundle an unverified binary."
-  exit 1
+if ($SkipHashCheck) {
+  Write-Host "WARNING: mpv.exe hash check skipped (-SkipHashCheck); the caller must verify the download archive hash."
+} else {
+  $hash = (Get-FileHash $srcExe -Algorithm SHA256).Hash
+  if ($hash -ne $ExpectedSha256) {
+    Write-Error "SHA256 mismatch for $srcExe`n  expected: $ExpectedSha256`n  actual:   $hash`nRefusing to bundle an unverified binary."
+    exit 1
+  }
+  Write-Host "mpv.exe SHA256 verified: $hash"
 }
-Write-Host "mpv.exe SHA256 verified: $hash"
 
 # --- copy into the bundle resources ---------------------------------------------
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

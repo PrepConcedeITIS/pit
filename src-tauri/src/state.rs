@@ -91,6 +91,12 @@ pub struct AuthRequiredEvent {
 pub struct AboutInfo {
     pub app_version: String,
     pub bundle_id: String,
+    /// CI build number (GitHub Actions run number); 0 for local/dev builds.
+    pub build_number: u64,
+    /// Short git commit the build was made from ("" when unknown).
+    pub build_commit: String,
+    /// Compile time in unix seconds (set by build.rs).
+    pub build_epoch: u64,
     pub mpv_path: Option<String>,
     pub mpv_version: Option<String>,
     pub mpv_license: String,
@@ -441,6 +447,9 @@ impl AppState {
         AboutInfo {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             bundle_id: "com.thepit.desktop".to_string(),
+            build_number: env!("THEPIT_BUILD_NUMBER").parse().unwrap_or(0),
+            build_commit: env!("THEPIT_BUILD_COMMIT").to_string(),
+            build_epoch: env!("THEPIT_BUILD_EPOCH").parse().unwrap_or(0),
             mpv_path: self
                 .mpv_path
                 .as_ref()

@@ -47,6 +47,7 @@ import type {
   Settings,
   SimilarArtistsReply,
   Track,
+  UpdateInfo,
 } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -134,6 +135,10 @@ export const api = {
   logsInfo: (): Promise<LogsInfo> => invoke("logs_info"),
   logsTail: (maxBytes?: number): Promise<string> => invoke("logs_tail", { maxBytes }),
   openLogsDir: (): Promise<void> => invoke("open_logs_dir"),
+
+  // Updates (GitHub nightly releases per platform)
+  checkForUpdates: (): Promise<UpdateInfo> => invoke("check_for_updates"),
+  openReleaseUrl: (url: string): Promise<void> => invoke("open_release_url", { url }),
 
   // Library browsing
   library: (query: LibraryQueryArgs): Promise<LibraryPage> =>

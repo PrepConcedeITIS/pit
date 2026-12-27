@@ -444,10 +444,24 @@ export interface LogsInfo {
 export interface AboutInfo {
   app_version: string;
   bundle_id: string;
+  build_number: number;
+  build_commit: string;
+  build_epoch: number;
   mpv_path?: string | null;
   mpv_version?: string | null;
   mpv_license: string;
   mpv_source_url: string;
+}
+
+export interface UpdateInfo {
+  channel: string;
+  available: boolean;
+  current_build: number;
+  latest_build: number | null;
+  latest_published_epoch: number | null;
+  release_url: string;
+  download_url: string | null;
+  app_version: string;
 }
 
 export interface ConnectReply {

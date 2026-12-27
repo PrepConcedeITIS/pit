@@ -876,6 +876,212 @@ pub fn open_logs_dir() -> CmdResult<()> {
     result.map(|_| ()).map_err(|e| AppError::internal(format!("open logs dir: {e}")))
 }
 
+// ---------------------------------------------------------------------------
+// Updates (GitHub nightly releases)
+// ---------------------------------------------------------------------------
+
+/// Repo whose rolling releases back the update check. The channel tag is
+/// platform-specific: the macOS and Windows workflows each publish their own
+/// rolling tag, so build numbers never mix between platforms.
+const UPDATE_REPO: &str = "PrepConcedeITIS/pit";
+
+fn update_channel() -> Option<&'static str> {
+    match std::env::consts::OS {
+        "macos" => Some("nightly"),
+        "windows" => Some("windows-nightly"),
+        _ => None,
+    }
+}
+
+/// Extract "Build #<n>" from release notes (both workflows write it).
+fn extract_build_number(body: &str) -> Option<u64> {
+    let idx = body.find("Build #")? + "Build #".len();
+    let digits: String = body[idx..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+/// Days since the Unix epoch (Howard Hinnant's algorithm, the inverse of the
+/// civil_from_days helper in logging.rs).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // [0, 399]
+    let mp = (m + 9) % 12; // Mar = 0
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Parse GitHub's fixed `YYYY-MM-DDTHH:MM:SSZ` timestamp into unix seconds.
+fn parse_github_time(value: &str) -> Option<u64> {
+    let b = value.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return None;
+    }
+    let year: i64 = value[0..4].parse().ok()?;
+    let month: i64 = value[5..7].parse().ok()?;
+    let day: i64 = value[8..10].parse().ok()?;
+    let hour: i64 = value[11..13].parse().ok()?;
+    let min: i64 = value[14..16].parse().ok()?;
+    let sec: i64 = value[17..19].parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || min > 59
+        || sec > 59
+    {
+        return None;
+    }
+    let secs = days_from_civil(year, month, day) * 86400 + hour * 3600 + min * 60 + sec;
+    if secs < 0 {
+        None
+    } else {
+        Some(secs as u64)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateInfo {
+    pub channel: String,
+    pub available: bool,
+    pub current_build: u64,
+    pub latest_build: Option<u64>,
+    pub latest_published_epoch: Option<u64>,
+    pub release_url: String,
+    pub download_url: Option<String>,
+    pub app_version: String,
+}
+
+#[tauri::command]
+pub async fn check_for_updates() -> CmdResult<UpdateInfo> {
+    let channel = update_channel()
+        .ok_or_else(|| AppError::internal("no update channel is published for this platform"))?;
+    let client = reqwest::Client::builder()
+        .user_agent(format!("thepit-desktop/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| AppError::internal(format!("update check: {e}")))?;
+    let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/tags/{channel}");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::internal(format!("update check: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::internal(format!(
+            "GitHub returned {} for the {channel} release",
+            resp.status()
+        )));
+    }
+    let value: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::internal(format!("update check: {e}")))?;
+
+    let current_build: u64 = env!("THEPIT_BUILD_NUMBER").parse().unwrap_or(0);
+    let current_epoch: u64 = env!("THEPIT_BUILD_EPOCH").parse().unwrap_or(0);
+    let latest_build = value
+        .get("body")
+        .and_then(|b| b.as_str())
+        .and_then(extract_build_number);
+    let published_epoch = value
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .and_then(parse_github_time);
+    let available = if current_build > 0 {
+        latest_build.is_some_and(|lb| lb > current_build)
+    } else {
+        // Development build (no run number): fall back to release date vs
+        // compile date.
+        published_epoch.is_some_and(|pe| pe > current_epoch)
+    };
+    let fallback_url = format!("https://github.com/{UPDATE_REPO}/releases");
+    Ok(UpdateInfo {
+        channel: channel.to_string(),
+        available,
+        current_build,
+        latest_build,
+        latest_published_epoch: published_epoch,
+        release_url: value
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&fallback_url)
+            .to_string(),
+        download_url: value
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|asset| asset.get("browser_download_url"))
+            .and_then(|v| v.as_str())
+            .map(String::from),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+    })
+}
+
+/// Open the release page in the system browser. Allowlisted to GitHub URLs
+/// (the webview cannot open external URLs on its own).
+#[tauri::command]
+pub fn open_release_url(url: String) -> CmdResult<()> {
+    if !url.starts_with("https://github.com/") {
+        return Err(AppError::internal("refusing to open a non-GitHub URL"));
+    }
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("cmd")
+        .args(["/C", "start", "", &url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open")
+        .arg(&url)
+        .spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
+    result
+        .map(|_| ())
+        .map_err(|e| AppError::internal(format!("open url: {e}")))
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_build_number_from_notes() {
+        let body = "Rolling arm64 DMG from master (commit 1234567, Build #42). Install without the quarantine step: …";
+        assert_eq!(extract_build_number(body), Some(42));
+        assert_eq!(extract_build_number("no marker here"), None);
+        assert_eq!(extract_build_number("Build #abc"), None);
+    }
+
+    #[test]
+    fn parses_github_timestamps() {
+        // 2024-01-01T00:00:00Z is a known epoch value.
+        assert_eq!(parse_github_time("2024-01-01T00:00:00Z"), Some(1704067200));
+        assert!(parse_github_time("2026-12-27T17:19:39Z").is_some());
+        assert_eq!(parse_github_time("not a time"), None);
+        assert_eq!(parse_github_time("2026-13-01T00:00:00Z"), None); // month 13
+        assert_eq!(parse_github_time("2026-12-27T24:00:00Z"), None); // hour 24
+        assert_eq!(parse_github_time("2026-12-27 17:19:39Z"), None); // no T
+    }
+
+    #[test]
+    fn update_channel_matches_platform() {
+        // The command must never panic; on this machine the channel is either
+        // a known tag or None (linux etc.).
+        if let Some(channel) = update_channel() {
+            assert!(channel == "nightly" || channel == "windows-nightly");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

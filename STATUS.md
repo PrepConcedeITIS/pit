@@ -1,8 +1,31 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (quarantine-free install path — first entry below). Repo HEAD:
+Last updated: 2026-12-27 (Windows pipeline + in-app update check — first entry below). Repo HEAD:
 the commit below on `master`.
+
+**Windows build pipeline + in-app update check (2026-12-27, user request):**
+(1) New `.github/workflows/windows-installer.yml` — x64 NSIS+MSI build with
+bundled mpv from a PINNED SourceForge build
+(mpv-x86_64-20261108-git-55d3feb45c.7z; archive SHA256
+465FAAFBF90527421CCC304870F02E59F3F47D3361A6F526EF95F40F8F2C2459, verified
+in-workflow before unpacking; plain 64bit over v3 — v3 needs AVX2/Haswell+),
+artifact `thepit-windows-x64`, rolling `windows-nightly` release (gh CLI,
+delete+recreate). `fetch-mpv.ps1` gained `-SkipHashCheck` (its exe pin
+covers the local dev build; CI gates on the archive hash instead).
+(2) Update check: `build.rs` stamps THEPIT_BUILD_NUMBER (CI run number;
+0 locally) / THEPIT_BUILD_COMMIT / THEPIT_BUILD_EPOCH; `AboutInfo` carries
+them; new commands `check_for_updates` (GitHub releases API per platform
+channel — macos `nightly`, windows `windows-nightly`; compares the
+"Build #N" marker in the release notes, dev builds fall back to
+release-vs-compile date) and `open_release_url` (GitHub allowlist);
+Settings gains an Updates card (build info + check button + open download
+page). Both workflows pass THEPIT_BUILD_NUMBER and write "Build #N" into
+the release notes. (3) Housekeeping: run 52145162801 (2fc82ed) was
+CANCELLED by a GitHub runner-allocation incident (steps=0, 15 min, empty
+logs) — not a code failure; the next run (047525a) passed with the same
+code. The macos diagnostic commit 2fc82ed (minos+SDK reporting) is
+verified green by it.
 
 **Quarantine-free install path (2026-12-27, after playback worked and the
 user ruled out an Apple Developer account):** without Developer ID +
