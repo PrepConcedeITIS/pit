@@ -1,8 +1,25 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (CI iteration: mac.rs E0133 fix — first entry below). Repo HEAD:
-`347be5d` on `master`.
+Last updated: 2026-12-27 (first successful DMG + Gatekeeper outcome — first entry below). Repo HEAD:
+the commit below on `master`.
+
+**DMG delivered; first launch hit the Gatekeeper wall (2026-12-27, run
+52027890108 on 347be5d = SUCCESS in 13.8 min):** the arm64 DMG (34.7 MB,
+artifact `thepit-macos-arm64`, valid to 2027-01-10) built clean — mpv
+staging green end to end, `thepit-desktop` compiled (the 2 remaining
+warnings are dead-code notes elsewhere in the lib, mac.rs is clean). The
+user installed it on their M2 Mac and macOS refused to open the app: the
+bundle is unsigned (no Apple Developer ID) and the browser-downloaded DMG
+carries `com.apple.quarantine`, which Gatekeeper enforces for unverified
+apps. `xattr -dr com.apple.quarantine "/Applications/The Pit.app"` (the
+line build-mac.sh prints at the end of every build and README.md already
+documents) removed the flag — the app then launched: the main binary
+carries the arm64 linker's automatic ad-hoc signature, which is enough for
+local execution once quarantine is gone. Permanent fix = Developer ID +
+notarization (needs a paid Apple developer account, out of scope for now).
+Note: the docs-only run for 4769fa1 was cancelled — harmless, its build
+content is identical to the successful one.
 
 **Third CI run — mpv staging fully green, mac.rs E0133 (2026-12-27, run
 52025460421 on 4e63bbc):** the rpath fix worked — staging completed end to
