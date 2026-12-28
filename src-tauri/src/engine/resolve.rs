@@ -7,15 +7,25 @@
 //! 4. Tauri resource dir: `<resource_dir>/resources/mpv/…`, `<resource_dir>/mpv/…`;
 //! 5. the dev tree: `src-tauri/resources/mpv/…` (next to Cargo.toml);
 //! 6. `mpv` on `PATH` plus a few well-known install locations.
+//!
+//! Within a directory the bundled engine name (`thepit-audio.exe` on Windows —
+//! the renamed, metadata-stamped copy produced by `scripts/fetch-mpv.ps1`) wins
+//! over a plain `mpv.exe`, so the installed app attributes playback to The Pit
+//! in the volume mixer / Task Manager while user installs still resolve.
 
 use std::path::{Path, PathBuf};
 
-pub fn binary_name() -> &'static str {
+/// Executable names looked for inside a directory, in priority order.
+pub fn candidate_names() -> &'static [&'static str] {
     if cfg!(windows) {
-        "mpv.exe"
+        &["thepit-audio.exe", "mpv.exe"]
     } else {
-        "mpv"
+        &["mpv"]
     }
+}
+
+pub fn binary_name() -> &'static str {
+    candidate_names()[0]
 }
 
 /// Accept either a file path or a directory containing mpv.
@@ -34,16 +44,23 @@ pub fn candidate_from(raw: &str) -> Option<PathBuf> {
     None
 }
 
-/// Look for mpv inside a directory (flat, `bin/`, `mpv/`).
+/// Look for mpv inside a directory (flat, `bin/`, `mpv/`), preferring the
+/// bundled engine name over a plain `mpv.exe`.
 pub fn find_in_dir(dir: &Path) -> Option<PathBuf> {
-    let name = binary_name();
-    let candidates = [
-        dir.join(name),
-        dir.join("bin").join(name),
-        dir.join("mpv").join(name),
-        dir.join("mpv").join("bin").join(name),
-    ];
-    candidates.into_iter().find(|p| p.is_file())
+    let layouts = ["", "bin", "mpv", "mpv/bin"];
+    for suffix in layouts {
+        for name in candidate_names() {
+            let p = if suffix.is_empty() {
+                dir.join(name)
+            } else {
+                dir.join(suffix).join(name)
+            };
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 pub fn resolve_mpv(
@@ -62,7 +79,6 @@ pub fn resolve_mpv(
         return Some(found);
     }
 
-    let name = binary_name();
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     if let Some(dir) = exe_dir {
         search_dirs.push(dir.join("resources").join("mpv"));
@@ -85,17 +101,15 @@ pub fn resolve_mpv(
         if let Some(found) = find_in_dir(dir) {
             return Some(found);
         }
-        let flat = dir.join(name);
-        if flat.is_file() {
-            return Some(flat);
-        }
     }
 
     if let Some(path_env) = path_env {
         for dir in std::env::split_paths(path_env) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
+            for name in candidate_names() {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
             // Windows PATH entries sometimes point at a directory of `.exe`.
             if let Some(found) = find_in_dir(&dir) {
@@ -154,6 +168,24 @@ mod tests {
         std::fs::write(&bin, b"fake").unwrap();
         let found = resolve_mpv(None, Some(&root), None, None, None);
         assert_eq!(found.as_deref(), Some(bin.as_path()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bundled_engine_name_wins_over_plain_mpv() {
+        let root = std::env::temp_dir().join(format!("thepit-resolve-{}", Uuid::new_v4()));
+        let res = root.join("resources").join("mpv");
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::write(res.join("mpv.exe"), b"fake").unwrap();
+        let bundled = res.join(binary_name());
+        std::fs::write(&bundled, b"fake").unwrap();
+        let found = resolve_mpv(None, Some(&root), None, None, None);
+        assert_eq!(found.as_deref(), Some(bundled.as_path()));
+        // With the bundled copy gone, fall back to a plain mpv.exe.
+        std::fs::remove_file(&bundled).unwrap();
+        let found = resolve_mpv(None, Some(&root), None, None, None);
+        assert_eq!(found.as_deref(), Some(res.join("mpv.exe").as_path()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -67,6 +67,17 @@ jobs:
             }
           }
 
+      - name: Frontend checks
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run test
+
+      - name: Rust tests
+        run: cargo test
+
+      # Runs after npm ci: fetch-mpv.ps1 stamps the renamed engine with rcedit
+      # from node_modules (renaming itself does not need node).
       - name: Fetch bundled mpv (pinned SourceForge build)
         shell: pwsh
         run: |
@@ -93,12 +104,6 @@ jobs:
           $exe = Get-ChildItem -Recurse -Filter mpv.exe $extract | Select-Object -First 1
           if (-not $exe) { throw "mpv.exe not found in the archive" }
           powershell -ExecutionPolicy Bypass -File scripts/fetch-mpv.ps1 -SourceDir $exe.DirectoryName -SkipHashCheck
-
-      - name: Frontend checks
-        run: |
-          npm ci --no-audit --no-fund
-          npm run typecheck
-          npm run test
 
       - name: Build installers (mpv bundled)
         run: npm run tauri -- build

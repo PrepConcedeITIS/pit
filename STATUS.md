@@ -1,8 +1,31 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-28 (in-app update install + startup check - first entry below). Repo HEAD:
+Last updated: 2026-12-28 (app-attributed audio process - first entry below). Repo HEAD:
 the commit below on `master`.
+
+**App-attributed audio process (2026-12-28, user complaint: the volume mixer
+and Task Manager showed `mpv` instead of the app):** the playback subprocess
+now ships under an app-specific identity. `scripts/fetch-mpv.ps1` renames the
+hash-verified mpv binary to `thepit-audio.exe` and stamps its version strings
+(`FileDescription`/`ProductName`/`CompanyName` = "The Pit") with the `rcedit`
+npm devDependency (warns and skips the stamp when node_modules is absent; the
+SHA256 pin still verifies the upstream exe before the rename).
+`engine/resolve.rs` prefers `thepit-audio.exe` over `mpv.exe` inside bundle
+directories (new unit test; user installs on PATH still resolve as mpv).
+`engine/mpv.rs` adds `--title=The Pit`: empirically (audio-session enumeration
+on this machine) the Windows session label follows mpv's window title and
+overrides `--audio-client-name`, whose default is "<track> - mpv".
+About-screen GPL notice (EN/RU) now states that the bundled binary's code is
+unmodified and only its filename + version metadata are restyled. CI:
+`npm ci` now runs before the mpv fetch step so rcedit exists, and the Windows
+workflow gained a `cargo test` step. Verified: fetch-mpv.ps1 locally (hash
+pin, stamp, `--version` smoke), audio-session enumeration shows the app name
+(the session label follows mpv's window title — it overrides
+`--audio-client-name`), tsc --noEmit, vitest 37/37; resolve.rs unit tests pass
+via a standalone mini-crate — the local gnu toolchain cannot build the tauri
+build.rs (no mingw binutils: windres/dlltool absent on this machine), which is
+why the Windows CI now runs cargo test.
 
 **In-app update install + startup check (2026-12-28, user request):** updates
 can now be installed from the app itself. `check_for_updates` picks the

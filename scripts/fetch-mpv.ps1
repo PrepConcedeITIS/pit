@@ -5,8 +5,13 @@
 #   well-known locations. Bundling into src-tauri/resources/mpv makes the
 #   installed app self-sufficient; tauri.conf.json ships `resources/mpv/*`.
 #
-# mpv is GPL: we bundle the UNMODIFIED binary as a separate subprocess; the
-# About screen carries the license + source offer (required by PLAN.md).
+# mpv is GPL: we bundle the upstream binary as a separate subprocess (nothing
+# is linked into the app); the About screen carries the license + source offer
+# (required by PLAN.md). The bundle copy is renamed to thepit-audio.exe and its
+# version strings are stamped "The Pit" (rcedit) so the Windows volume mixer
+# and Task Manager attribute playback to the app instead of "mpv"; the binary
+# code itself is untouched — only filename + version metadata differ from the
+# hash-verified upstream exe.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch-mpv.ps1
@@ -63,16 +68,35 @@ if ($SkipHashCheck) {
 
 # --- copy into the bundle resources ---------------------------------------------
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-Copy-Item $srcExe (Join-Path $OutDir "mpv.exe") -Force
+# Ship under an app-specific name: the OS attributes audio playback and process
+# entries to the subprocess executable, so a plain `mpv.exe` would show up as
+# "mpv" in the volume mixer / Task Manager.
+$bundleExe = Join-Path $OutDir "thepit-audio.exe"
+Copy-Item $srcExe $bundleExe -Force
 
 # Optional runtime DLLs shipped next to the exe (video rendering helper).
 if (Test-Path (Join-Path $src "d3dcompiler_43.dll")) {
   Copy-Item (Join-Path $src "d3dcompiler_43.dll") (Join-Path $OutDir "d3dcompiler_43.dll") -Force
 }
-# Portable config dir (mpv uses <exe_dir>\mpv as its config location).
+# Portable config dir (unused with --no-config; kept for manual runs).
 if (Test-Path (Join-Path $src "mpv") -PathType Container) {
   Copy-Item (Join-Path $src "mpv") (Join-Path $OutDir "mpv") -Recurse -Force
 }
 
-$version = & (Join-Path $OutDir "mpv.exe") --version 2>$null | Select-Object -First 1
+# Stamp version strings so mixer/Task Manager show the app name.
+$rcedit = Join-Path $PSScriptRoot "..\node_modules\rcedit\bin\rcedit-x64.exe"
+if (Test-Path $rcedit) {
+  & $rcedit $bundleExe --set-version-string FileDescription "The Pit" `
+    --set-version-string ProductName "The Pit" `
+    --set-version-string CompanyName "The Pit contributors"
+  if ($LASTEXITCODE -ne 0) {
+    Write-Error "rcedit failed on $bundleExe (exit $LASTEXITCODE)"
+    exit 1
+  }
+  Write-Host "Stamped version strings (The Pit) on thepit-audio.exe"
+} else {
+  Write-Warning "rcedit not found (run npm install); bundling the renamed binary without the version stamp."
+}
+
+$version = & $bundleExe --version 2>$null | Select-Object -First 1
 Write-Host "Bundled: $version -> $OutDir"

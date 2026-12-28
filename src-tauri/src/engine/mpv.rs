@@ -189,6 +189,10 @@ impl MpvEngine {
             .arg("--terminal=no")
             .arg("--msg-level=all=no")
             .arg("--audio-client-name=The Pit")
+            // The Windows audio session label follows mpv's window title (it
+            // overrides the SetDisplayName above — verified empirically), and
+            // the default title is "<track> - mpv". Keep it app-like.
+            .arg("--title=The Pit")
             .arg("--replaygain=track")
             .arg(format!("--input-ipc-server={endpoint}"))
             .arg(format!(

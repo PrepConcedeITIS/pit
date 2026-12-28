@@ -415,7 +415,7 @@ export const en = {
   "about.title": "About The Pit",
   "about.version": "Version {version}",
   "about.description": "The Pit is an open-source client for the self-hosted musik server. It never downloads or sells music.",
-  "about.mpvGpl": "Audio playback is powered by mpv, a separate unmodified GPLv2+ program started as a subprocess and controlled over JSON IPC. The mpv source code is available at the URL below; The Pit does not link mpv into the application.",
+  "about.mpvGpl": "Audio playback is powered by mpv, a separate GPLv2+ program started as a subprocess and controlled over JSON IPC. The mpv source code is available at the URL below; The Pit does not link mpv into the application. The bundled mpv binary's code is unmodified — only its file name and version metadata are set to The Pit, so the volume mixer and Task Manager show the app instead of mpv.",
   "about.sourceOffer": "mpv source code",
   "about.bundle": "Bundle identifier",
 
