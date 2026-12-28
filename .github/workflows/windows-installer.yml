@@ -75,6 +75,7 @@ jobs:
 
       - name: Rust tests
         run: cargo test
+        working-directory: src-tauri
 
       # Runs after npm ci: fetch-mpv.ps1 stamps the renamed engine with rcedit
       # from node_modules (renaming itself does not need node).
