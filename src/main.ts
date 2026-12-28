@@ -29,6 +29,7 @@ import { createSidebar, type SidebarHandle } from "./components/sidebar";
 import { createAlbumView } from "./views/album";
 import { createArtistView } from "./views/artist";
 import { createFavoritesView } from "./views/favorites";
+import { createHistoryView } from "./views/history";
 import { createHomeView } from "./views/home";
 import { createLaterView } from "./views/later";
 import { createLibraryView } from "./views/library";
@@ -215,6 +216,8 @@ function buildView(route: Route): ViewHandle {
       return createFavoritesView();
     case "later":
       return createLaterView();
+    case "history":
+      return createHistoryView();
     case "settings":
       return createSettingsView({
         reconnect: (serverUrl) =>

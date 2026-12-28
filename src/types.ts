@@ -238,6 +238,29 @@ export interface LaterReply {
   count?: number;
 }
 
+/** One listening event from GET /api/history; `ts` is an RFC3339 UTC instant. */
+export interface HistoryEvent {
+  id: number;
+  ts: string;
+  track_id: number;
+  title?: string;
+  artist?: string;
+  album?: string;
+  action: string;
+  source?: string | null;
+  reason?: string | null;
+  position_sec?: number | null;
+  duration_sec?: number | null;
+  listened_sec?: number | null;
+}
+
+export interface HistoryReply {
+  from?: string;
+  to?: string;
+  truncated?: boolean;
+  events: HistoryEvent[];
+}
+
 export interface PlaylistItem {
   item_id: string;
   track_id: number;

@@ -95,8 +95,10 @@ export function createSidebar(): SidebarHandle {
   }
   const favoritesLink = shortcutLink("heart", "heart", "nav.favorites", { view: "favorites" }, "favorites");
   const laterLink = shortcutLink("clock", "later", "nav.later", { view: "later" }, "later");
+  const historyLink = shortcutLink("history", "history", "nav.history", { view: "history" }, "history");
   scroll.appendChild(favoritesLink);
   scroll.appendChild(laterLink);
+  scroll.appendChild(historyLink);
 
   // Playlist rows are re-rendered when the list or the active row changes.
   const playlistHost = el("div", {});
@@ -146,6 +148,7 @@ export function createSidebar(): SidebarHandle {
       }
       favoritesLink.classList.toggle("active", view === "favorites");
       laterLink.classList.toggle("active", view === "later");
+      historyLink.classList.toggle("active", view === "history");
       settingsButton.classList.toggle("active", view === "settings");
 
       const activeId = view === "playlist" ? state.route.id : null;

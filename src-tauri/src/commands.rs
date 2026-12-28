@@ -17,8 +17,8 @@ use tauri::State;
 
 use crate::api::{
     AppError, ArtistsReply, AlbumsReply, FavoriteRecommendations, FavoriteReply,
-    FavoriteToggleRequest, FavoritesReply, Health, JobReply, LaterReply, LibraryPage, MixTracks,
-    MixesReply, OkReply, PlaybackStateReply, Playlist, PlaylistAddReply, PlaylistsReply,
+    FavoriteToggleRequest, FavoritesReply, Health, HistoryReply, JobReply, LaterReply, LibraryPage,
+    MixTracks, MixesReply, OkReply, PlaybackStateReply, Playlist, PlaylistAddReply, PlaylistsReply,
     PlayRequest, RadioRequest, SimilarArtistsReply, Track,
 };
 use crate::control::ControlStatus;
@@ -646,6 +646,23 @@ pub async fn later_add(state: State<'_, Arc<AppState>>, track_id: i64) -> CmdRes
 pub async fn later_remove(state: State<'_, Arc<AppState>>, track_id: i64) -> CmdResult<OkReply> {
     let api = state.api_required()?;
     api.later_remove(track_id).await
+}
+
+// ---------------------------------------------------------------------------
+// Listening history
+// ---------------------------------------------------------------------------
+
+/// Raw listening events for a time range (GET /api/history). The frontend
+/// computes `from`/`to` as UTC instants of the local calendar days it renders.
+#[tauri::command]
+pub async fn history(
+    state: State<'_, Arc<AppState>>,
+    from: String,
+    to: String,
+    limit: Option<i64>,
+) -> CmdResult<HistoryReply> {
+    let api = state.api_required()?;
+    api.history(&from, &to, limit).await
 }
 
 // ---------------------------------------------------------------------------

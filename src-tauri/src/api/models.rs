@@ -586,6 +586,48 @@ pub struct LaterReply {
     pub count: Option<i64>,
 }
 
+/// One listening event from GET /api/history (Go `db.HistoryEvent`); `ts` is
+/// an RFC3339 UTC instant, the client converts it to the device timezone.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HistoryEvent {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub ts: String,
+    #[serde(default)]
+    pub track_id: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub position_sec: Option<f64>,
+    #[serde(default)]
+    pub duration_sec: Option<f64>,
+    #[serde(default)]
+    pub listened_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HistoryReply {
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub events: Vec<HistoryEvent>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PlaylistItem {
     #[serde(default)]
@@ -936,6 +978,16 @@ mod tests {
 
         let later: LaterReply = serde_json::from_str(r#"{"tracks":null,"count":0}"#).unwrap();
         assert!(later.tracks.is_empty());
+
+        let history: HistoryReply = serde_json::from_str(r#"{"from":null,"to":null,"events":null}"#).unwrap();
+        assert!(history.events.is_empty() && !history.truncated);
+        let history_full: HistoryReply = serde_json::from_str(
+            r#"{"from":"2026-12-21T00:00:00Z","to":"2026-12-28T00:00:00Z","truncated":false,"events":[{"id":1,"ts":"2026-12-27T20:00:00Z","track_id":7,"title":"T","artist":"A","album":"B","action":"track_start","listened_sec":120.5}]}"#,
+        )
+        .unwrap();
+        assert_eq!(history_full.events.len(), 1);
+        assert_eq!(history_full.events[0].track_id, 7);
+        assert_eq!(history_full.events[0].listened_sec, Some(120.5));
 
         let playlist: Playlist =
             serde_json::from_str(r#"{"id":1,"name":"Mix","tracks":null}"#).unwrap();

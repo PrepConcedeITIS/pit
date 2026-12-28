@@ -549,6 +549,20 @@ impl ApiClient {
             .await
     }
 
+    // ---------- listening history ----------
+
+    /// Raw listening events for a time range. `from`/`to` are RFC3339 UTC
+    /// instants computed by the frontend for the local calendar days it
+    /// renders; the server only filters and normalizes (docs/API.md).
+    pub async fn history(&self, from: &str, to: &str, limit: Option<i64>) -> Result<HistoryReply, AppError> {
+        let query = build_query(&[
+            ("from", non_empty(from)),
+            ("to", non_empty(to)),
+            ("limit", limit.filter(|n| *n > 0).map(|n| n.to_string())),
+        ]);
+        self.get_typed(&format!("/api/history{query}")).await
+    }
+
     // ---------- playlists ----------
 
     pub async fn playlists(&self) -> Result<PlaylistsReply, AppError> {

@@ -19,7 +19,7 @@ const dicts: Record<Locale, Dict> = {
 
 const enDict = en as Dict;
 
-export type PluralKind = "tracks" | "artists" | "albums" | "collections";
+export type PluralKind = "tracks" | "artists" | "albums" | "collections" | "plays";
 
 type LocaleListener = (locale: Locale) => void;
 

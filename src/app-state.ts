@@ -23,6 +23,7 @@ export type Route =
   | { view: "playlist"; id: number }
   | { view: "favorites" }
   | { view: "later" }
+  | { view: "history" }
   | { view: "settings" };
 
 export type Phase = "boot" | "connect" | "main";

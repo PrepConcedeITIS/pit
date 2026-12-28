@@ -25,6 +25,7 @@ import type {
   FavoriteToggleArgs,
   FavoritesReply,
   Health,
+  HistoryReply,
   JobReply,
   LaterReply,
   LibraryPage,
@@ -202,6 +203,10 @@ export const api = {
   laterList: (): Promise<LaterReply> => invoke("later_list"),
   laterAdd: (trackId: number): Promise<OkReply> => invoke("later_add", { trackId }),
   laterRemove: (trackId: number): Promise<OkReply> => invoke("later_remove", { trackId }),
+
+  // Listening history (from/to are UTC RFC3339 instants of local days)
+  history: (from: string, to: string, limit?: number): Promise<HistoryReply> =>
+    invoke("history", { from, to, limit }),
 
   // Playlists
   playlistsList: (): Promise<PlaylistsReply> => invoke("playlists_list"),

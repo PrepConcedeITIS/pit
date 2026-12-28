@@ -137,6 +137,7 @@ pub fn run() {
             commands::later_list,
             commands::later_add,
             commands::later_remove,
+            commands::history,
             commands::playlists_list,
             commands::playlist_get,
             commands::playlist_create,

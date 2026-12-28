@@ -39,6 +39,7 @@ export const en = {
   "nav.library": "Your Library",
   "nav.favorites": "Favorites",
   "nav.later": "Listen Later",
+  "nav.history": "History",
   "nav.settings": "Settings",
   "nav.newPlaylist": "New playlist",
   "nav.playlists": "Playlists",
@@ -293,6 +294,16 @@ export const en = {
   "later.emptyHint": "Add tracks with “Add to Listen Later” in the track menu.",
   "later.loading": "Loading…",
 
+  "history.title": "Listening history",
+  "history.today": "Today",
+  "history.yesterday": "Yesterday",
+  "history.dateTab": "Date",
+  "history.empty": "Nothing played",
+  "history.emptyHint": "Play a track and it will show up here.",
+  "history.truncated": "Only the most recent events of the day are shown",
+  "history.badgeLike": "Liked",
+  "history.badgeSkip": "Skipped",
+
   "radio.title": "Radio",
   "radio.lead": "Endless streams built by the musik recommendation engine: from a track, artist or album, from your whole taste, or the forgotten station.",
   "radio.forYou": "Radio for you",
@@ -453,6 +464,10 @@ export const en = {
   "collections.other": "{n} collections",
   "collections.few": "{n} collections",
   "collections.many": "{n} collections",
+  "plays.one": "{n} play",
+  "plays.other": "{n} plays",
+  "plays.few": "{n} plays",
+  "plays.many": "{n} plays",
 } as const;
 
 export type TranslationKey = keyof typeof en;

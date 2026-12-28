@@ -41,6 +41,7 @@ export const ru: Record<TranslationKey, string> = {
   "nav.library": "Моя библиотека",
   "nav.favorites": "Избранное",
   "nav.later": "Потом",
+  "nav.history": "История",
   "nav.settings": "Настройки",
   "nav.newPlaylist": "Новый плейлист",
   "nav.playlists": "Плейлисты",
@@ -295,6 +296,16 @@ export const ru: Record<TranslationKey, string> = {
   "later.emptyHint": "Добавляйте треки через «В “Потом”» в меню трека.",
   "later.loading": "Загрузка…",
 
+  "history.title": "История прослушивания",
+  "history.today": "Сегодня",
+  "history.yesterday": "Вчера",
+  "history.dateTab": "Дата",
+  "history.empty": "Нет прослушиваний",
+  "history.emptyHint": "Запустите трек — он появится здесь.",
+  "history.truncated": "Показаны только последние события дня",
+  "history.badgeLike": "Любимое",
+  "history.badgeSkip": "Пропущено",
+
   "radio.title": "Радио",
   "radio.lead": "Бесконечные потоки от рекомендательного движка musik: от трека, артиста или альбома, по всему вкусу или станция забытых треков.",
   "radio.forYou": "Радио для вас",
@@ -455,4 +466,8 @@ export const ru: Record<TranslationKey, string> = {
   "collections.other": "{n} сборников",
   "collections.few": "{n} сборника",
   "collections.many": "{n} сборников",
+  "plays.one": "{n} прослушивание",
+  "plays.other": "{n} прослушиваний",
+  "plays.few": "{n} прослушивания",
+  "plays.many": "{n} прослушиваний",
 };

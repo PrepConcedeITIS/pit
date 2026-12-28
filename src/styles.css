@@ -320,6 +320,11 @@ img {
   color: #fff;
 }
 
+.playlist-thumb.history {
+  background: linear-gradient(135deg, #10b981, #0d9488);
+  color: #fff;
+}
+
 .playlist-link-text {
   min-width: 0;
   display: flex;
@@ -2295,6 +2300,154 @@ input[type="range"].slider:focus-visible::-webkit-slider-thumb {
 
 .markdown-like {
   white-space: pre-wrap;
+}
+
+/* ---------- Listening history ---------- */
+.history-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 14px;
+  position: relative;
+}
+
+.history-tab {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.history-tab:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+.history-tab.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+/* Rendered but invisible: showPicker() needs a rendered element. */
+.history-date-input {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.history-notice {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--fg-dim);
+  font-size: 13px;
+}
+
+.history-day {
+  margin: 0 0 18px;
+}
+
+.history-day-head {
+  margin: 4px 0 10px;
+}
+
+.history-day-head-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.history-stats {
+  margin: 4px 0 0;
+  color: var(--muted-2);
+  font-size: 13px;
+}
+
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.history-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+}
+
+.history-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.history-time {
+  flex: none;
+  width: 44px;
+  color: var(--muted-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-track {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-track:hover {
+  color: var(--fg);
+}
+
+.history-badges {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.history-badges .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.history-badges .like {
+  color: var(--accent-strong);
 }
 
 /* ---------- Utility ---------- */

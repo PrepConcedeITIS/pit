@@ -1,8 +1,24 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-27 (first Windows run: SourceForge interstitial — fixed — first entry below). Repo HEAD:
+Last updated: 2026-12-28 (listening history page - first entry below). Repo HEAD:
 the commit below on `master`.
+
+**Listening history page (2026-12-28, parity with the web player and the
+Android app — user request):** new «История» view — sidebar shortcut between
+«Потом» and the playlist list; 8 tabs: today + the six days before it + an
+arbitrary-date tab (system date picker). Rust: `HistoryEvent`/`HistoryReply`
+serde models (null-tolerant, unit-tested) + `ApiClient::history` (GET
+/api/history, from/to/limit pass-through) + `history` command. Frontend:
+`lib/history.ts` pure helpers (local-day keys, UTC midnight bounds anchored
+at local noon — DST-safe; day grouping keeps one row per play event, collects
+like/skip badges) with 13 vitest cases; `views/history.ts` rolling-window
+fetch (limit 5000), cache-backed tab switches, single-day fetch for dates
+outside the window, per-source stale-response guards, retry button on errors;
+EN/RU strings incl. `plays` plurals; pill-tab CSS on theme tokens. Grouping
+rules mirror the web player's history block (app.js). Verified: tsc --noEmit,
+vitest 37/37, vite build, cargo test (GNU toolchain — MSVC link.exe is absent
+on this machine, the gnu toolchain is the local default for src-tauri).
 
 **First Windows run: SourceForge interstitial hashed instead of the archive
 (2026-12-27, run 52164606273 on 468d408):** the pinned mpv download failed
