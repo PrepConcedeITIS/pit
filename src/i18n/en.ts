@@ -404,6 +404,14 @@ export const en = {
   "settings.updateAvailableNoNumber": "A newer nightly build is available.",
   "settings.openDownloadPage": "Open download page",
 
+  "update.availableBuild": "Update available: build #{build}",
+  "update.install": "Install",
+  "update.installing": "Installing update… this can take a minute",
+  "update.installerLaunched": "Installer launched — closing the app now",
+  "update.installedRestart": "Update installed. Restart to run the new build",
+  "update.restart": "Restart",
+  "update.installed": "Update installed",
+
   "about.title": "About The Pit",
   "about.version": "Version {version}",
   "about.description": "The Pit is an open-source client for the self-hosted musik server. It never downloads or sells music.",

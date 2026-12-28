@@ -406,6 +406,14 @@ export const ru: Record<TranslationKey, string> = {
   "settings.updateAvailableNoNumber": "Доступна новая nightly-сборка.",
   "settings.openDownloadPage": "Открыть страницу загрузки",
 
+  "update.availableBuild": "Доступно обновление: сборка №{build}",
+  "update.install": "Установить",
+  "update.installing": "Устанавливаем обновление… это может занять минуту",
+  "update.installerLaunched": "Установщик запущен — закрываем приложение",
+  "update.installedRestart": "Обновление установлено. Перезапустите приложение",
+  "update.restart": "Перезапустить",
+  "update.installed": "Обновление установлено",
+
   "about.title": "О «Яме»",
   "about.version": "Версия {version}",
   "about.description": "«Яма» — открытый клиент для самостоятельного сервера musik. Он никогда не скачивает и не продаёт музыку.",

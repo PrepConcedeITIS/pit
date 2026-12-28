@@ -1022,6 +1022,21 @@ pub async fn check_for_updates() -> CmdResult<UpdateInfo> {
         published_epoch.is_some_and(|pe| pe > current_epoch)
     };
     let fallback_url = format!("https://github.com/{UPDATE_REPO}/releases");
+    // (asset name, download URL) pairs; the windows-nightly release carries
+    // both the NSIS setup and the MSI, so pick by extension, not by order.
+    let assets: Vec<(String, String)> = value
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|asset| {
+                    let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let url = asset.get("browser_download_url").and_then(|v| v.as_str());
+                    Some((name.to_string(), url?.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(UpdateInfo {
         channel: channel.to_string(),
         available,
@@ -1033,15 +1048,30 @@ pub async fn check_for_updates() -> CmdResult<UpdateInfo> {
             .and_then(|v| v.as_str())
             .unwrap_or(&fallback_url)
             .to_string(),
-        download_url: value
-            .get("assets")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .and_then(|asset| asset.get("browser_download_url"))
-            .and_then(|v| v.as_str())
-            .map(String::from),
+        download_url: pick_download_url(&assets, preferred_asset_ext()),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
     })
+}
+
+/// Asset the in-app installer consumes on this platform: the macOS DMG, the
+/// Windows NSIS setup (.exe). Pure function of the extension for tests.
+fn preferred_asset_ext() -> &'static str {
+    if cfg!(target_os = "macos") {
+        ".dmg"
+    } else {
+        ".exe"
+    }
+}
+
+/// First asset whose name ends with `preferred_ext` (case-insensitive on both
+/// sides), else the first asset; None when the release carries none.
+fn pick_download_url(assets: &[(String, String)], preferred_ext: &str) -> Option<String> {
+    let ext = preferred_ext.to_ascii_lowercase();
+    assets
+        .iter()
+        .find(|(name, _)| name.to_ascii_lowercase().ends_with(&ext))
+        .or_else(|| assets.first())
+        .map(|(_, url)| url.clone())
 }
 
 /// Open the release page in the system browser. Allowlisted to GitHub URLs
@@ -1064,6 +1094,337 @@ pub fn open_release_url(url: String) -> CmdResult<()> {
     result
         .map(|_| ())
         .map_err(|e| AppError::internal(format!("open url: {e}")))
+}
+
+/// Outcome of `install_update`: what the frontend should do next.
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateInstallReply {
+    /// macOS: the bundle was replaced in place — relaunching runs the new build.
+    pub restart_required: bool,
+    /// Windows: the NSIS setup is running; the app closes so the installer
+    /// can replace the files.
+    pub app_closing: bool,
+}
+
+/// Download allowlist for in-app install: only release assets of this repo
+/// (the `browser_download_url` shape GitHub returns from the releases API;
+/// the redirect to the CDN is followed by reqwest).
+fn validate_update_url(url: &str) -> Result<(), AppError> {
+    let prefix = format!("https://github.com/{UPDATE_REPO}/releases/download/");
+    if url.starts_with(&prefix) && url.len() > prefix.len() {
+        Ok(())
+    } else {
+        Err(AppError::internal(
+            "refusing to install from a URL outside the release allowlist",
+        ))
+    }
+}
+
+/// Where an in-place update goes: the directory containing the running
+/// bundle, unless the app runs from a mounted DMG (`/Volumes/...`) — then
+/// /Applications. Pure string logic so the tests run on any host.
+#[allow(dead_code)] // macOS-only in release builds; unit-tested everywhere.
+fn install_dir_for(exe_path: &str) -> String {
+    if exe_path.contains("/Volumes/") {
+        return "/Applications".to_string();
+    }
+    // The swap target lives next to the .app bundle itself.
+    let bundle = bundle_path_of(exe_path).unwrap_or_else(|| exe_path.to_string());
+    match bundle.rfind('/') {
+        Some(idx) if idx > 0 => bundle[..idx].to_string(),
+        _ => ".".to_string(),
+    }
+}
+
+/// Name of the `.app` bundle ancestor of the executable, if any
+/// ("/Applications/The Pit.app/Contents/MacOS/thepit-desktop" → "The Pit.app").
+#[allow(dead_code)] // macOS-only in release builds; unit-tested everywhere.
+fn running_bundle_name(exe_path: &str) -> Option<String> {
+    bundle_path_of(exe_path).map(|path| {
+        path.rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    })
+}
+
+/// Full path of the nearest `.app` ancestor directory of the executable.
+#[allow(dead_code)] // macOS-only in release builds; unit-tested everywhere.
+fn bundle_path_of(exe_path: &str) -> Option<String> {
+    let parts: Vec<&str> = exe_path.split('/').collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    // The last part is the binary itself; walk the ancestors from nearest.
+    for idx in (1..parts.len() - 1).rev() {
+        if parts[idx].ends_with(".app") {
+            return Some(parts[..=idx].join("/"));
+        }
+    }
+    None
+}
+
+/// Single-quote a string for `/bin/sh -c` (POSIX escaping).
+#[allow(dead_code)] // macOS-only in release builds; unit-tested everywhere.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// GET a release asset into `dest`; returns the byte count.
+async fn download_to(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &std::path::Path,
+) -> Result<u64, AppError> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::internal(format!("update download: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::internal(format!(
+            "update download: HTTP {}",
+            resp.status()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::internal(format!("update download: {e}")))?;
+    tokio::fs::write(dest, &bytes)
+        .await
+        .map_err(|e| AppError::internal(format!("update download: write {}: {e}", dest.display())))?;
+    crate::logging::info(
+        "update",
+        &format!("downloaded {} bytes to {}", bytes.len(), dest.display()),
+    );
+    Ok(bytes.len() as u64)
+}
+
+/// Copy `app_src` into a staging bundle, then swap it over the installed one
+/// with renames (the running process keeps the old inode until relaunch).
+/// Rolls back to the previous bundle when the final rename fails.
+///
+/// Not cfg-gated although only macOS calls it: `ditto` and the file ops are
+/// plain runtime strings/paths, so every host type-checks this code.
+#[allow(dead_code)]
+async fn swap_bundle(
+    dest_dir: &std::path::Path,
+    bundle_name: &str,
+    app_src: &std::path::Path,
+) -> Result<(), AppError> {
+    let old = dest_dir.join(bundle_name);
+    let staging = dest_dir.join(format!(".{bundle_name}.update-staging"));
+    let backup = dest_dir.join(format!(".{bundle_name}.update-backup"));
+    let _ = tokio::fs::remove_dir_all(&staging).await;
+    let _ = tokio::fs::remove_dir_all(&backup).await;
+
+    let copied = tokio::process::Command::new("ditto")
+        .args([app_src, staging.as_path()])
+        .status()
+        .await
+        .map_err(|e| AppError::internal(format!("ditto: {e}")))?;
+    if !copied.success() {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(AppError::internal("ditto failed to copy the new bundle"));
+    }
+
+    if old.exists() {
+        if let Err(e) = tokio::fs::rename(&old, &backup).await {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(AppError::internal(format!("move old bundle aside: {e}")));
+        }
+    }
+    if let Err(e) = tokio::fs::rename(&staging, &old).await {
+        // Roll back: restore the previous bundle before giving up.
+        if backup.exists() {
+            let _ = tokio::fs::rename(&backup, &old).await;
+        }
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(AppError::internal(format!("replace bundle: {e}")));
+    }
+    let _ = tokio::fs::remove_dir_all(&backup).await;
+    crate::logging::info("update", &format!("bundle replaced in place: {}", old.display()));
+    Ok(())
+}
+
+/// macOS: mount the DMG, swap the `.app` bundle in place, detach and clean up.
+/// Like `swap_bundle`, not cfg-gated — `hdiutil` is a runtime string, so the
+/// Windows/macOS-agnostic hosts still type-check the whole path.
+#[allow(dead_code)]
+async fn install_update_macos(
+    download: &std::path::Path,
+    work: &std::path::Path,
+) -> Result<(), AppError> {
+    let exe_path = std::env::current_exe()
+        .map_err(|e| AppError::internal(format!("current exe: {e}")))?
+        .to_string_lossy()
+        .into_owned();
+    // An in-place swap only makes sense for an installed bundle; refuse to
+    // touch a dev checkout (target/debug/...) instead of writing garbage next
+    // to the binary.
+    bundle_path_of(&exe_path)
+        .ok_or_else(|| AppError::internal("in-app update requires an installed .app bundle"))?;
+
+    let mount = work.join("mnt");
+    tokio::fs::create_dir_all(&mount)
+        .await
+        .map_err(|e| AppError::internal(format!("mount dir: {e}")))?;
+    let attached = tokio::process::Command::new("hdiutil")
+        .args([
+            "attach",
+            &*download.to_string_lossy(),
+            "-nobrowse",
+            "-readonly",
+            "-mountpoint",
+            &*mount.to_string_lossy(),
+        ])
+        .output()
+        .await
+        .map_err(|e| AppError::internal(format!("hdiutil attach: {e}")))?;
+    if !attached.status.success() {
+        return Err(AppError::internal(format!(
+            "hdiutil attach failed: {}",
+            String::from_utf8_lossy(&attached.stderr).trim()
+        )));
+    }
+
+    let result = async {
+        // A mounted DMG holds a handful of entries; a blocking listing is fine.
+        let app_src = std::fs::read_dir(&mount)
+            .map_err(|e| AppError::internal(format!("mounted DMG unreadable: {e}")))?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+            .ok_or_else(|| AppError::internal("no .app bundle inside the DMG"))?;
+
+        let dest_dir_str = install_dir_for(&exe_path);
+        let dest_dir = std::path::Path::new(&dest_dir_str);
+        tokio::fs::create_dir_all(dest_dir).await.map_err(|e| {
+            AppError::internal(format!("install dir {}: {e}", dest_dir.display()))
+        })?;
+        let bundle_name = running_bundle_name(&exe_path).unwrap_or_else(|| {
+            app_src
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "The Pit.app".to_string())
+        });
+        swap_bundle(dest_dir, &bundle_name, &app_src).await
+    }
+    .await;
+
+    // Detach and clean up regardless of the outcome (best effort).
+    let detached = tokio::process::Command::new("hdiutil")
+        .args(["detach", &*mount.to_string_lossy(), "-quiet"])
+        .output()
+        .await;
+    if !matches!(&detached, Ok(out) if out.status.success()) {
+        crate::logging::warn("update", "hdiutil detach failed; the mount point may linger");
+    }
+    let _ = tokio::fs::remove_dir_all(work).await;
+    result
+}
+
+/// Windows: launch the downloaded NSIS setup detached; the frontend closes
+/// the app right after so the installer can replace the files. The installers
+/// are unsigned — SmartScreen warns once (see README).
+/// Not cfg-gated (see `swap_bundle`): every host type-checks this too.
+#[allow(dead_code)]
+async fn install_update_windows(download: &std::path::Path) -> Result<(), AppError> {
+    tokio::process::Command::new(download)
+        .spawn()
+        .map_err(|e| AppError::internal(format!("launch installer: {e}")))?;
+    crate::logging::info(
+        "update",
+        &format!("installer launched: {}", download.display()),
+    );
+    Ok(())
+}
+
+/// Install the rolling nightly update in-app. The frontend passes the
+/// `download_url` from `check_for_updates`; it is re-validated here against
+/// the release allowlist before anything is downloaded or executed.
+#[tauri::command]
+pub async fn install_update(url: String) -> CmdResult<UpdateInstallReply> {
+    validate_update_url(&url)?;
+    let client = reqwest::Client::builder()
+        .user_agent(format!("thepit-desktop/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| AppError::internal(format!("update: {e}")))?;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let work = std::env::temp_dir().join(format!("thepit-update-{}-{stamp}", std::process::id()));
+    tokio::fs::create_dir_all(&work)
+        .await
+        .map_err(|e| AppError::internal(format!("update: temp dir: {e}")))?;
+    crate::logging::info("update", &format!("installing {url} into {}", work.display()));
+
+    let download = work.join("update-download");
+    download_to(&client, &url, &download).await?;
+
+    #[cfg(target_os = "macos")]
+    return install_update_macos(&download, &work)
+        .await
+        .map(|_| UpdateInstallReply {
+            restart_required: true,
+            app_closing: false,
+        });
+    #[cfg(target_os = "windows")]
+    return install_update_windows(&download)
+        .await
+        .map(|_| UpdateInstallReply {
+            restart_required: false,
+            app_closing: true,
+        });
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = download;
+        Err(AppError::internal(
+            "no in-app update path for this platform",
+        ))
+    }
+}
+
+/// Close the app (Windows: right after the installer was launched).
+#[tauri::command]
+pub fn exit_app(handle: tauri::AppHandle) {
+    handle.exit(0);
+}
+
+/// Relaunch after an in-place macOS update. The single-instance lock is held
+/// until this process exits, so the relaunch waits briefly in a detached
+/// helper instead of racing the lock (a second launch would only focus the
+/// dying window and exit itself).
+#[tauri::command]
+pub async fn restart_app(handle: tauri::AppHandle) -> CmdResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe_path = std::env::current_exe()
+            .map_err(|e| AppError::internal(format!("current exe: {e}")))?
+            .to_string_lossy()
+            .into_owned();
+        let target = bundle_path_of(&exe_path).unwrap_or(exe_path);
+        let script = format!("sleep 1 && open {}", shell_quote(&target));
+        tokio::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&script)
+            .spawn()
+            .map_err(|e| AppError::internal(format!("relaunch helper: {e}")))?;
+        handle.exit(0);
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let exe = std::env::current_exe().map_err(|e| AppError::internal(format!("current exe: {e}")))?;
+        tokio::process::Command::new(exe)
+            .spawn()
+            .map_err(|e| AppError::internal(format!("relaunch: {e}")))?;
+        handle.exit(0);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1096,6 +1457,72 @@ mod update_tests {
         if let Some(channel) = update_channel() {
             assert!(channel == "nightly" || channel == "windows-nightly");
         }
+    }
+
+    #[test]
+    fn release_asset_urls_pass_the_allowlist() {
+        assert!(validate_update_url(&format!(
+            "https://github.com/{UPDATE_REPO}/releases/download/nightly/thepit.dmg"
+        ))
+        .is_ok());
+        assert!(validate_update_url(&format!(
+            "https://github.com/{UPDATE_REPO}/releases/download/windows-nightly/setup.exe"
+        ))
+        .is_ok());
+    }
+
+    #[test]
+    fn foreign_urls_are_refused() {
+        assert!(validate_update_url("https://evil.example/pit.dmg").is_err());
+        assert!(validate_update_url("https://github.com/other/repo/releases/download/t/x.exe").is_err());
+        // http (not https) and a bare prefix are refused too.
+        assert!(validate_update_url(&format!(
+            "http://github.com/{UPDATE_REPO}/releases/download/nightly/x.dmg"
+        ))
+        .is_err());
+        assert!(validate_update_url(&format!(
+            "https://github.com/{UPDATE_REPO}/releases/download/"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn picks_the_preferred_asset_by_extension() {
+        let assets = vec![
+            ("The Pit_1.0.0_x64.msi".to_string(), "https://x/msi".to_string()),
+            ("The Pit_1.0.0_x64-setup.exe".to_string(), "https://x/exe".to_string()),
+        ];
+        assert_eq!(pick_download_url(&assets, ".exe").as_deref(), Some("https://x/exe"));
+        // Case-insensitive match; no match falls back to the first asset.
+        assert_eq!(pick_download_url(&assets, ".EXE").as_deref(), Some("https://x/exe"));
+        assert_eq!(pick_download_url(&assets, ".dmg").as_deref(), Some("https://x/msi"));
+        assert_eq!(pick_download_url(&[], ".dmg"), None);
+    }
+
+    #[test]
+    fn install_dir_and_bundle_paths_are_pure() {
+        let exe = "/Applications/The Pit.app/Contents/MacOS/thepit-desktop";
+        // Installed next to the bundle → update in place.
+        assert_eq!(install_dir_for(exe), "/Applications");
+        // Running from a mounted DMG → /Applications instead of the read-only mount.
+        assert_eq!(
+            install_dir_for("/Volumes/The Pit 1.0/The Pit.app/Contents/MacOS/thepit-desktop"),
+            "/Applications"
+        );
+        assert_eq!(running_bundle_name(exe), Some("The Pit.app".to_string()));
+        assert_eq!(
+            bundle_path_of(exe),
+            Some("/Applications/The Pit.app".to_string())
+        );
+        // A dev binary has no .app ancestor.
+        assert_eq!(running_bundle_name("/home/user/target/debug/thepit-desktop"), None);
+        assert_eq!(bundle_path_of("/home/user/target/debug/thepit-desktop"), None);
+    }
+
+    #[test]
+    fn shell_quote_wraps_in_single_quotes() {
+        assert_eq!(shell_quote("/Applications/The Pit.app"), "'/Applications/The Pit.app'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 }
 

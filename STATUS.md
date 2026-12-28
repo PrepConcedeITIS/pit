@@ -1,8 +1,31 @@
 # The Pit Desktop — Current State
 
 Working snapshot of the desktop-client build described in [`PLAN.md`](PLAN.md).
-Last updated: 2026-12-28 (listening history page - first entry below). Repo HEAD:
+Last updated: 2026-12-28 (in-app update install + startup check - first entry below). Repo HEAD:
 the commit below on `master`.
+
+**In-app update install + startup check (2026-12-28, user request):** updates
+can now be installed from the app itself. `check_for_updates` picks the
+platform asset by extension (macOS `.dmg`, Windows NSIS `.exe` — the
+windows-nightly release carries both, order is not guaranteed); new commands:
+`install_update` (re-validates the URL against the `PrepConcedeITIS/pit`
+release allowlist, downloads to a temp dir, then macOS: hdiutil-mounts the
+DMG and swaps the `.app` in place — ditto to a staging name + renames with
+rollback, dev checkouts refused; Windows: launches the downloaded setup
+detached), `exit_app` and `restart_app` (macOS: a detached
+`sh -c "sleep 1 && open <bundle>"` so the single-instance lock is not raced).
+Frontend: toasts gained `sticky` mode and action buttons;
+`components/update-offer.ts` drives the flow (offer → progress → restart
+prompt on macOS / auto-close on Windows); startup checks once per app run,
+silently, and offers an available build through a sticky toast; the Settings
+updates card gained an «Установить» button next to «Открыть страницу
+загрузки». The macOS/Windows install functions are deliberately not
+cfg-gated (no platform-specific APIs — hdiutil/ditto are runtime strings), so
+every host type-checks them; that caught two real bugs before CI could (a
+`&Path` vs `&PathBuf` array, a temp-value lifetime). Verified: tsc --noEmit,
+vitest 37/37, vite build, cargo test 49/49 (GNU toolchain — MSVC link.exe is
+absent on this machine; a darwin cross-check is impossible here because ring
+needs a macOS C toolchain).
 
 **Listening history page (2026-12-28, parity with the web player and the
 Android app — user request):** new «История» view — sidebar shortcut between

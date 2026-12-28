@@ -21,6 +21,7 @@ import { isEditableTarget } from "./lib/format";
 import { installGlobalLogging } from "./logging";
 import { BannerStack, type SystemBanner } from "./components/banner";
 import { createConnectScreen } from "./components/connect";
+import { offerUpdate } from "./components/update-offer";
 import { el } from "./components/dom";
 import { focusSearchInput, createTopbar, type TopbarHandle } from "./components/topbar";
 import { createPlayerBar, type PlayerBarHandle } from "./components/player-bar";
@@ -144,8 +145,27 @@ function enterMain(): void {
   void refreshLaterIds();
   api.playerState().then((player) => app.set({ player })).catch(() => undefined);
   api.playerRestore();
+  checkForStartupUpdate();
 
   mountRoute(currentRoute());
+}
+
+// ----- startup update check -----
+//
+// Silent by design: a failed check never nags; an available nightly is
+// offered once per app run through a sticky toast with an install button.
+
+let startupUpdateChecked = false;
+
+function checkForStartupUpdate(): void {
+  if (startupUpdateChecked) return;
+  startupUpdateChecked = true;
+  void api
+    .checkForUpdates()
+    .then((info) => {
+      if (info.available) offerUpdate(info);
+    })
+    .catch(() => undefined);
 }
 
 let shellUnsubscribe: (() => void) | null = null;

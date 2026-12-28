@@ -487,6 +487,12 @@ export interface UpdateInfo {
   app_version: string;
 }
 
+/** Outcome of `install_update` (see components/update-offer.ts). */
+export interface UpdateInstallReply {
+  restart_required: boolean;
+  app_closing: boolean;
+}
+
 export interface ConnectReply {
   connected: boolean;
   device_expires_at?: string | null;

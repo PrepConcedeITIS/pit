@@ -49,6 +49,7 @@ import type {
   SimilarArtistsReply,
   Track,
   UpdateInfo,
+  UpdateInstallReply,
 } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -140,6 +141,9 @@ export const api = {
   // Updates (GitHub nightly releases per platform)
   checkForUpdates: (): Promise<UpdateInfo> => invoke("check_for_updates"),
   openReleaseUrl: (url: string): Promise<void> => invoke("open_release_url", { url }),
+  installUpdate: (url: string): Promise<UpdateInstallReply> => invoke("install_update", { url }),
+  exitApp: (): Promise<void> => invoke("exit_app"),
+  restartApp: (): Promise<void> => invoke("restart_app"),
 
   // Library browsing
   library: (query: LibraryQueryArgs): Promise<LibraryPage> =>

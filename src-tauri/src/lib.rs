@@ -161,6 +161,9 @@ pub fn run() {
             commands::open_logs_dir,
             commands::check_for_updates,
             commands::open_release_url,
+            commands::install_update,
+            commands::exit_app,
+            commands::restart_app,
         ]);
 
     builder

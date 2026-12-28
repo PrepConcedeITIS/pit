@@ -2245,10 +2245,37 @@ input[type="range"].slider:focus-visible::-webkit-slider-thumb {
   font-weight: 600;
   border-left: 3px solid var(--accent);
   animation: toast-in 0.18s ease-out;
+  /* The stack lets clicks through; toasts with action buttons must not. */
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .toast.error {
   border-left-color: var(--danger);
+}
+
+.toast-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.toast-action {
+  flex: none;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.toast-action:hover {
+  background: var(--accent);
+  color: #fff;
 }
 
 @keyframes toast-in {

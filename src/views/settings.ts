@@ -7,6 +7,7 @@ import { getLocale, setLocale, t } from "../i18n";
 import { el } from "../components/dom";
 import { modalButton, openModal } from "../components/modal";
 import { toast } from "../components/toast";
+import { startInstall } from "../components/update-offer";
 import { recallScroll, rememberScroll } from "../lib/scroll-memory";
 import type { AboutInfo, AppStatus, CloseBehavior, ControlStatusDto, LogsInfo, Settings as SettingsDto, UpdateInfo } from "../types";
 import { page, type ViewHandle } from "./view";
@@ -231,13 +232,24 @@ export function createSettingsView(callbacks: SettingsCallbacks): ViewHandle {
                 info.latest_build != null
                   ? t("settings.updateAvailable", { build: info.latest_build })
                   : t("settings.updateAvailableNoNumber");
+              const children: ChildNode[] = [document.createTextNode(`${label} `)];
+              if (info.download_url) {
+                const installUrl = info.download_url;
+                children.push(
+                  modalButton(t("update.install"), {
+                    primary: true,
+                    onClick: () => void startInstall(installUrl),
+                  }),
+                );
+              }
               const openBtn = modalButton(t("settings.openDownloadPage"), {
                 onClick: () =>
                   void api.openReleaseUrl(info.release_url).catch((err) =>
                     toast(errorMessage(err), { error: true }),
                   ),
               });
-              statusEl.replaceChildren(document.createTextNode(`${label} `), openBtn);
+              children.push(openBtn);
+              statusEl.replaceChildren(...children);
             } else {
               statusEl.textContent = t("settings.updatesUpToDate");
             }
